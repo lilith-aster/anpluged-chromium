@@ -29,11 +29,12 @@ diff -up chromium-153.0.8010.36/third_party/blink/renderer/platform/BUILD.gn.cru
      "//gpu/command_buffer/client:raster_interface",
      "//media/capture:capture_lib",
      "//mojo/public/cpp/base",
-@@ -1822,7 +1821,6 @@ component("platform") {
+@@ -1822,7 +1821,7 @@ component("platform") {
    ]
    deps = [
      ":rustfft_ffi",
 -    "fonts:font_format_bindings",
++    "fonts:font_format",
      "//base:base_static",
      "//base/allocator:buildflags",
      "//build:chromecast_buildflags",
