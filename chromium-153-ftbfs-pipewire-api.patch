@@ -9,9 +9,9 @@ diff -up chromium-153.0.8010.36/third_party/webrtc/modules/video_capture/linux/p
  namespace webrtc {
  namespace videocapturemodule {
  
-+#if defined(PIPEWIRE_VERSION_MAJOR) && \
-+    (PIPEWIRE_VERSION_MAJOR < 1 || \
-+     (PIPEWIRE_VERSION_MAJOR == 1 && PIPEWIRE_VERSION_MINOR < 5))
++#if defined(PW_MAJOR) && \
++    (PW_MAJOR < 1 || \
++     (PW_MAJOR == 1 && PW_MINOR < 5))
 +// spa_pod_type_size() is not available in the SPA headers shipped with
 +// older PipeWire versions. These are the only POD types for which this
 +// file performs size validation.
@@ -32,9 +32,9 @@ diff -up chromium-153.0.8010.36/third_party/webrtc/modules/video_capture/linux/p
 +
  // Checks that the pod matches the expected type and is large enough to hold it.
  static bool SpaValueIsType(const spa_pod* val, uint32_t type) {
-+#if defined(PIPEWIRE_VERSION_MAJOR) && \
-+    (PIPEWIRE_VERSION_MAJOR < 1 || \
-+     (PIPEWIRE_VERSION_MAJOR == 1 && PIPEWIRE_VERSION_MINOR < 5))
++#if defined(PW_MAJOR) && \
++    (PW_MAJOR < 1 || \
++     (PW_MAJOR == 1 && PW_MINOR < 5))
 +  return val->type == type && val->size >= SpaPodTypeSize(type);
 +#else
    return val->type == type && val->size >= spa_pod_type_size(type);
