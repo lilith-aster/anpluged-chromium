@@ -290,6 +290,12 @@ Patch1: chromium-115-initial_prefs-etc-path.patch
 # Try to load widevine from other places
 Patch8: chromium-117-widevine-other-locations.patch
 
+# Disable downloading Widevine CDM component
+Patch9: chromium-154-widevine-no-download.patch
+
+# Set extension-content-verification to enforce_strict by default
+Patch10: chromium-154-set-extension-content-verification-enforce_strict.patch
+
 # debian patches
 # disable font-test 
 Patch20: chromium-disable-font-tests.patch
@@ -1086,12 +1092,15 @@ Qt6 UI for chromium.
 ### Chromium Fedora Patches ###
 %patch -P1 -p1 -b .etc
 %patch -P8 -p1 -b .widevine-other-locations
-
+%patch -P9 -p1 -b .widevine-no-download
+%patch -P10 -p1 -b .set-extension-content-verification-enforce_strict
 %patch -P20 -p1 -b .disable-font-test
 %patch -P21 -p1 -b .screen-ai-service
+
 %if ! %{use_custom_libcxx}
 %patch -P22 -p1 -b .fix-qt-ui
 %endif
+
 %patch -P23 -p1 -b .build-error-libpng_for_testonly
 %if 0%{?fedora} || 0%{?rhel} && 0%{?rhel} > 10
 %patch -P24 -p1 -b .glibc-2.42-baud-rate-fix
