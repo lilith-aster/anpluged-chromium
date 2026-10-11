@@ -589,21 +589,13 @@ BuildRequires: openssl-devel
 
 # License - Apache-2.0, https://github.com/microsoft/TypeScript?tab=Apache-2.0-1-ov-file
 # TypeScript for ppc64le
-%ifarch ppc64le
 Source14: https://github.com/microsoft/TypeScript/releases/download/v7.0.2/typescript-linux-ppc64.tgz
-%endif
 
 # License - MIT License, https://github.com/evanw/esbuild/blob/main/LICENSE.md 
 %if ! %{system_esbuild}
-%ifarch x86_64
 Source15: https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-%{esbuild_version}.tgz
-%endif
-%ifarch ppc64le
 Source16: https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-%{esbuild_version}.tgz
-%endif
-%ifarch aarch64
 Source17: https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-%{esbuild_version}.tgz
-%endif
 %endif
 
 BuildRequires: golang
