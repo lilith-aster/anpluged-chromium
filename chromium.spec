@@ -59,6 +59,14 @@
 %global build_headless 0
 %endif
 
+# Temporarily disable system_esbuild by default for the epel build
+# re-enable it once esbuild has been updated
+%global system_esbuild 1
+%global esbuild_version 0.28.2
+%if 0%{?rhel}
+%global system_esbuild 0
+%endif
+
 # set nodejs_version
 %global nodejs_version v22.22.0
 
@@ -579,8 +587,25 @@ Source13: nodejs-sources.sh
 BuildRequires: openssl-devel
 %endif
 
+# License - Apache-2.0, https://github.com/microsoft/TypeScript?tab=Apache-2.0-1-ov-file
 # TypeScript for ppc64le
+%ifarch ppc64le
 Source14: https://github.com/microsoft/TypeScript/releases/download/v7.0.2/typescript-linux-ppc64.tgz
+%endif
+
+# License - MIT License, https://github.com/evanw/esbuild/blob/main/LICENSE.md 
+%if ! %{system_esbuild}
+%ifarch x86_64
+Source15: https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-%{esbuild_version}.tgz
+%endif
+%ifarch ppc64le
+Source16: https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-%{esbuild_version}.tgz
+%endif
+%ifarch aarch64
+Source17: https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-%{esbuild_version}.tgz
+%endif
+%endif
+
 BuildRequires: golang
 BuildRequires: clang
 BuildRequires: clang-tools-extra
@@ -904,8 +929,10 @@ BuildRequires: simdutf-devel
 %endif
 
 # esbuild is needed
+%if %{system_esbuild}
 BuildRequires: golang-github-evanw-esbuild
 BuildRequires: nodejs-esbuild
+%endif
 
 # There is a hardcoded check for nss 3.26 in the chromium code (crypto/nss_util.cc)
 Requires: nss%{_isa} >= 3.26
@@ -1288,8 +1315,23 @@ mkdir -p third_party/node/linux/node-linux-x64/bin
 
 # Add correct path for esbuild binary
 mkdir -p third_party/devtools-frontend/src/third_party/esbuild
+%if %{system_esbuild}
 ln -s $(which esbuild) third_party/devtools-frontend/src/third_party/esbuild/esbuild
 cp -a /usr/lib/node_modules/*esbuild* third_party/devtools-frontend/src/node_modules/ 
+%else
+%ifarch x86_64
+tar xf %{SOURCE15} -C third_party/devtools-frontend/src/third_party/
+%endif
+%ifarch ppc64le
+tar xf %{SOURCE16} -C third_party/devtools-frontend/src/third_party/
+%endif
+%ifarch aarch64
+tar xf %{SOURCE17} -C third_party/devtools-frontend/src/third_party/
+%endif
+pushd third_party/devtools-frontend/src/third_party/esbuild
+ln -s ../package/bin/esbuild .
+popd
+%endif
 
 # Remove bundle gn and replace it with a system gn or bootstrap gn as it is x86_64 and causes
 # FTBFS on other arch like aarch64/ppc64le
