@@ -368,7 +368,7 @@ Patch141: chromium-118-dma_buf_export_sync_file-conflict.patch
 
 # Fix FTBFS with rustc-1.88 on el9 and epel10.1
 Patch142: chromium-149-rust-1.88-build-error.patch
-Patch143: chromium-154-rust-1.88-enable-unstable_features.patch
+Patch143: chromium-155-rust-1.88-enable-unstable_features.patch
 Patch144: chromium-146-rust-1.88-undefined-symbol.patch
 
 # add correct path for Qt6Gui header and libs
