@@ -367,9 +367,11 @@ Patch136: chromium-133-workaround-system-ffmpeg-whitelist.patch
 Patch137: chromium-147-system-ffmpeg.patch
 # Workaround for missing AVDynamicHDRSmpte2094App5 in system ffmpeg
 Patch138: chromium-150-ffmpeg-AVDynamicHDRSmpte2094App5.patch
+# Workaround for missing AV_CODEC_ID_ITUT_T35|AV_STREAM_GROUP_PARAMS_TREF
+Patch139: chromium-156-system-ffmpeg-api.patch
 
 # Fix FTBFS with python-3.9 on el9
-Patch139: chromium-153-el9-python-3.9-build-error.patch
+Patch140: chromium-153-el9-python-3.9-build-error.patch
 
 # file conflict with old kernel on el8/el9
 Patch141: chromium-118-dma_buf_export_sync_file-conflict.patch
@@ -1155,11 +1157,12 @@ Qt6 UI for chromium.
 %patch -P136 -p1 -b .workaround-system-ffmpeg-whitelist
 %patch -P137 -p1 -b .system-ffmpeg
 %patch -P138 -p1 -b .workaround-system-ffmpeg-AVDynamicHDRSmpte2094App5
+%patch -P139 -p1 -b .workaround-system-ffmpeg-api
 %endif
 
 %if 0%{?rhel} == 8 || 0%{?rhel} == 9
+%patch -P140 -p1 -b .el9-python-3.9-build-error.patch
 %patch -P141 -p1 -b .dma_buf_export_sync_file-conflict
-%patch -P139 -p1 -b .el9-python-3.9-build-error.patch
 %endif
 
 %if (0%{?rhel} && 0%{?rhel} < 10) || (0%{?rhel} == 10 && 0%{?rhel_minor_version} < 2)
