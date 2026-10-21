@@ -1768,7 +1768,7 @@ pushd %{chromebuilddir}
 %endif
 	cp -a chrom*.pak resources.pak %{buildroot}%{chromium_path}
 	cp --remove-destination locales/*.pak %{buildroot}%{chromium_path}/locales/
-	cp -a MEIPreload/ PrivacySandboxAttestationsPreloaded/ %{buildroot}%{chromium_path}/
+	cp -a MEIPreload/ %{buildroot}%{chromium_path}/
 %if %{build_chrome_management_service}
 	cp -a chrome_management_service %{buildroot}%{chromium_path}/chrome-management-service
 %endif
@@ -1869,7 +1869,6 @@ fi
 %license LICENSE
 %dir %{_sysconfdir}/%{name}/policies/
 %dir %{chromium_path}/MEIPreload/
-%dir %{chromium_path}/PrivacySandboxAttestationsPreloaded/
 %config(noreplace) %{_sysconfdir}/%{name}/chromium.conf
 %config %{_sysconfdir}/%{name}/master_preferences
 %{_bindir}/chromium-browser
@@ -1882,7 +1881,6 @@ fi
 %{chromium_path}/chrome-management-service
 %endif
 %{chromium_path}/MEIPreload/*
-%{chromium_path}/PrivacySandboxAttestationsPreloaded/*
 %{chromium_path}/chrome-sandbox
 %{_mandir}/man1/chromium-browser.*
 %{_datadir}/icons/hicolor/*/apps/chromium-browser.png
