@@ -929,7 +929,7 @@ BuildRequires: simdutf-devel
 %if %{system_esbuild}
 BuildRequires: golang-github-evanw-esbuild
 # Workaround, since the new esbuild is not yet included in f45
-%if 0%{?fedora} = 45
+%if 0%{?fedora}
 BuildRequires: nodejs-esbuild
 %endif
 %endif
@@ -1319,7 +1319,7 @@ mkdir -p third_party/node/linux/node-linux-x64/bin
 mkdir -p third_party/devtools-frontend/src/third_party/esbuild
 %if %{system_esbuild}
 ln -s $(which esbuild) third_party/devtools-frontend/src/third_party/esbuild/esbuild
-%if 0%{?fedora} = 45
+%if 0%{?fedora}
 cp -a /usr/lib/node_modules/*esbuild* third_party/devtools-frontend/src/node_modules/
 %endif
 %else
