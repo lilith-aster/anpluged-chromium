@@ -1992,7 +1992,7 @@ fi
 
 %changelog
 * Fri Oct 30 2026 Than Ngo <than@redhat.com> - 156.0.8078.79-1
-- Update to 156.0.8078.73, include 21 security fixes
+- Update to 156.0.8078.79, include 21 security fixes
   * CVE-2026-119260: Use after free in Frames
   * CVE-2026-119261: Improper input validation in Skia
   * CVE-2026-119262: Improper input validation in V8
