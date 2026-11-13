@@ -1212,9 +1212,7 @@ Qt6 UI for chromium.
 
 %patch -P358 -p1 -b .rust-clang_lib
 
-%if 0%{?fedora} > 41 || (0%{?rhel} == 10 && 0%{?rhel_minor_version} > 2)
 %patch -P359 -p1 -b .ftbfs-with-rustc-1.95
-%endif
 
 %ifarch ppc64le
 %patch -P360 -p1 -b .add-ppc64-architecture-string
