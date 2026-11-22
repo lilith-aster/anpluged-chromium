@@ -39,21 +39,22 @@ This patch implements support for the PPC64 architecture on Linux hosts.
  util/misc/capture_context_test.cc             |   3 +-
  util/misc/capture_context_test_util_linux.cc  |   6 +
  36 files changed, 932 insertions(+), 12 deletions(-)
+--
 
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/CONTRIBUTORS
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/CONTRIBUTORS
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/CONTRIBUTORS
+refresh the patch for chromium 158
+
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/CONTRIBUTORS.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/CONTRIBUTORS
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/CONTRIBUTORS.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/CONTRIBUTORS	2026-11-20 14:23:23.205989409 +0100
 @@ -13,3 +13,5 @@ Mark Mentovai <mark@chromium.org>
  Robert Sesek <rsesek@chromium.org>
  Scott Graham <scottmg@chromium.org>
  Joshua Peraza <jperaza@chromium.org>
 +Shawn Anastasio <sanastasio@raptorengineering.com>
 +Timothy Pearson <tpearson@raptorengineering.com>
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/minidump_context.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context.h	2026-11-20 14:23:23.206315195 +0100
 @@ -686,6 +686,70 @@ struct MinidumpContextRISCV64 {
    uint32_t fcsr;
  };
@@ -125,10 +126,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_co
  }  // namespace crashpad
  
  #endif  // CRASHPAD_MINIDUMP_MINIDUMP_CONTEXT_H_
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.cc	2026-11-20 14:23:23.206628912 +0100
 @@ -110,6 +110,13 @@ MinidumpContextWriter::CreateFromSnapsho
        break;
      }
@@ -192,10 +192,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_co
 +}
  
  }  // namespace crashpad
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/minidump_context_writer.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer.h	2026-11-20 14:23:23.206878844 +0100
 @@ -413,6 +413,49 @@ class MinidumpContextRISCV64Writer final
    MinidumpContextRISCV64 context_;
  };
@@ -246,10 +245,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_co
  }  // namespace crashpad
  
  #endif  // CRASHPAD_MINIDUMP_MINIDUMP_CONTEXT_WRITER_H_
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_context_writer_test.cc	2026-11-20 14:23:23.207100420 +0100
 @@ -322,6 +322,21 @@ TYPED_TEST(MinidumpContextWriter, RISCV6
                     TypeParam>(context, ExpectMinidumpContextRISCV64, kSeed);
  }
@@ -272,10 +270,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_co
  }  // namespace
  }  // namespace test
  }  // namespace crashpad
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/minidump_misc_info_writer.cc	2026-11-20 14:23:23.207367746 +0100
 @@ -177,6 +177,8 @@ std::string MinidumpMiscInfoDebugBuildSt
    static constexpr char kCPU[] = "mips64";
  #elif defined(ARCH_CPU_RISCV64)
@@ -285,10 +282,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/minidump_mi
  #else
  #error define kCPU for this CPU
  #endif
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.cc	2026-11-20 14:23:23.207629241 +0100
 @@ -297,6 +297,40 @@ void InitializeMinidumpContextRISCV64(Mi
    context->fcsr = value++;
  }
@@ -369,10 +365,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidu
 +
  }  // namespace test
  }  // namespace crashpad
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/minidump/test/minidump_context_test_util.h	2026-11-20 14:23:23.207900933 +0100
 @@ -90,6 +90,9 @@ void ExpectMinidumpContextMIPS64(uint32_
  void ExpectMinidumpContextRISCV64(uint32_t expect_seed,
                                    const MinidumpContextRISCV64* observed,
@@ -383,10 +378,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/minidump/test/minidu
  //! \}
  
  }  // namespace test
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/capture_memory.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/capture_memory.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/capture_memory.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/capture_memory.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/capture_memory.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/capture_memory.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/capture_memory.cc	2026-11-20 14:23:23.208127783 +0100
 @@ -123,6 +123,11 @@ void CaptureMemory::PointedToByContext(c
    for (size_t i = 0; i < std::size(context.riscv64->regs); ++i) {
      MaybeCaptureMemoryAround(delegate, context.riscv64->regs[i]);
@@ -399,10 +393,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/capture_mem
  #else
  #error Port.
  #endif
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_architecture.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/cpu_architecture.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_architecture.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_architecture.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_architecture.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_architecture.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_architecture.h	2026-11-20 14:23:23.208226500 +0100
 @@ -47,6 +47,9 @@ enum CPUArchitecture {
  
    //! \brief 64-bit RISC-V.
@@ -413,10 +406,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_archite
  };
  
  }  // namespace crashpad
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/cpu_context.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.cc	2026-11-20 14:23:23.208435588 +0100
 @@ -173,6 +173,8 @@ uint64_t CPUContext::InstructionPointer(
        return arm64->pc;
      case kCPUArchitectureRISCV64:
@@ -443,10 +435,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context
      case kCPUArchitectureRISCV64:
        return true;
      case kCPUArchitectureX86:
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/cpu_context.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/cpu_context.h	2026-11-20 14:23:23.208693121 +0100
 @@ -371,6 +371,24 @@ struct CPUContextRISCV64 {
    uint32_t fcsr;
  };
@@ -480,10 +471,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/cpu_context
    };
  };
  
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/cpu_context_linux.h	2026-11-20 14:23:23.208993710 +0100
 @@ -15,6 +15,7 @@
  #ifndef CRASHPAD_SNAPSHOT_LINUX_CPU_CONTEXT_LINUX_H_
  #define CRASHPAD_SNAPSHOT_LINUX_CPU_CONTEXT_LINUX_H_
@@ -571,10 +561,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/cpu_c
  }  // namespace internal
  }  // namespace crashpad
  
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/debug_rendezvous_test.cc	2026-11-20 14:23:23.209311812 +0100
 @@ -194,12 +194,15 @@ void TestAgainstTarget(PtraceConnection*
                device == 0 && inode == 0 && mapping_name == "[vdso]";
  #if defined(ARCH_CPU_X86)
@@ -592,10 +581,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/debug
          },
          module_mapping->name,
          module_mapping->device,
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.cc	2026-11-20 14:23:23.209611977 +0100
 @@ -367,6 +367,69 @@ bool ExceptionSnapshotLinux::ReadContext
    return internal::ReadContext(reader, context_address, context_.riscv64);
  }
@@ -666,10 +654,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/excep
  #endif  // ARCH_CPU_X86_FAMILY
  
  bool ExceptionSnapshotLinux::Initialize(
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux.h	2026-11-20 14:23:23.209731264 +0100
 @@ -94,6 +94,8 @@ class ExceptionSnapshotLinux final : pub
      CPUContextMIPS64 mips64;
  #elif defined(ARCH_CPU_RISCV64)
@@ -679,10 +666,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/excep
  #endif
    } context_union_;
    CPUContext context_;
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/exception_snapshot_linux_test.cc	2026-11-20 14:23:23.210007349 +0100
 @@ -326,7 +326,28 @@ void ExpectContext(const CPUContext& act
                     sizeof(actual.riscv64->fpregs)),
              0);
@@ -712,10 +698,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/excep
  #else
  #error Port.
  #endif
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/process_reader_linux.cc	2026-11-20 14:23:23.210291306 +0100
 @@ -129,6 +129,8 @@ void ProcessReaderLinux::Thread::Initial
                                      : thread_info.thread_context.t32.regs[29];
  #elif defined(ARCH_CPU_RISCV64)
@@ -725,10 +710,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/proce
  #else
  #error Port.
  #endif
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/signal_context.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/signal_context.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/signal_context.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/signal_context.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/signal_context.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/signal_context.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/signal_context.h	2026-11-20 14:23:23.210567279 +0100
 @@ -456,6 +456,89 @@ static_assert(offsetof(UContext<ContextT
                    offsetof(ucontext_t, uc_mcontext.__fpregs),
                "context offset mismatch");
@@ -819,10 +803,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/signa
  #else
  #error Port.
  #endif  // ARCH_CPU_X86_FAMILY
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/system_snapshot_linux.cc	2026-11-20 14:23:23.210867333 +0100
 @@ -229,6 +229,8 @@ CPUArchitecture SystemSnapshotLinux::Get
                                      : kCPUArchitectureMIPSEL;
  #elif defined(ARCH_CPU_RISCV64)
@@ -862,10 +845,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/syste
  #else
  #error Port.
  #endif  // ARCH_CPU_X86_FAMILY
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.cc	2026-11-20 14:23:23.211361012 +0100
 @@ -196,6 +196,14 @@ bool ThreadSnapshotLinux::Initialize(
    InitializeCPUContextRISCV64(thread.thread_info.thread_context.t64,
                                thread.thread_info.float_context.f64,
@@ -881,10 +863,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/threa
  #else
  #error Port.
  #endif
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/linux/thread_snapshot_linux.h	2026-11-20 14:23:23.211589032 +0100
 @@ -79,6 +79,8 @@ class ThreadSnapshotLinux final : public
      CPUContextMIPS64 mips64;
  #elif defined(ARCH_CPU_RISCV64)
@@ -894,10 +875,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/linux/threa
  #else
  #error Port.
  #endif  // ARCH_CPU_X86_FAMILY
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.cc	2026-11-20 14:23:23.211939112 +0100
 @@ -317,5 +317,38 @@ void InitializeCPUContextRISCV64(CPUCont
    riscv64->fcsr = value++;
  }
@@ -937,10 +917,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_c
 +
  }  // namespace test
  }  // namespace crashpad
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/snapshot/test/test_cpu_context.h	2026-11-20 14:23:23.212140933 +0100
 @@ -64,6 +64,7 @@ void InitializeCPUContextARM64(CPUContex
  void InitializeCPUContextMIPS(CPUContext* context, uint32_t seed);
  void InitializeCPUContextMIPS64(CPUContext* context, uint32_t seed);
@@ -949,10 +928,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/snapshot/test/test_c
  //! \}
  
  }  // namespace test
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/test/linux/get_tls.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/test/linux/get_tls.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/test/linux/get_tls.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/test/linux/get_tls.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/test/linux/get_tls.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/test/linux/get_tls.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/test/linux/get_tls.cc	2026-11-20 14:23:23.212317941 +0100
 @@ -51,6 +51,8 @@ LinuxVMAddress GetTLS() {
        : "$3");
  #elif defined(ARCH_CPU_RISCV64)
@@ -962,10 +940,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/test/linux/get_tls.c
  #else
  #error Port.
  #endif  // ARCH_CPU_ARMEL
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/test/multiprocess_posix.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/test/multiprocess_posix.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/test/multiprocess_posix.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/test/multiprocess_posix.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/test/multiprocess_posix.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/test/multiprocess_posix.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/test/multiprocess_posix.cc	2026-11-20 14:23:23.212666643 +0100
 @@ -162,7 +162,8 @@ void Multiprocess::SetExpectedChildTermi
  }
  
@@ -976,10 +953,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/test/multiprocess_po
    SetExpectedChildTermination(kTerminationSignal, SIGTRAP);
  #else
    SetExpectedChildTermination(kTerminationSignal, SIGILL);
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/auxiliary_vector.cc	2026-11-20 14:23:23.212958140 +0100
 @@ -56,6 +56,11 @@ bool AuxiliaryVector::Read(PtraceConnect
      if (type == AT_IGNORE) {
        continue;
@@ -992,10 +968,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/auxiliary
      if (!MapInsertOrReplace(&values_, type, value, nullptr)) {
        LOG(ERROR) << "duplicate auxv entry";
        return false;
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/ptracer.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/linux/ptracer.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/ptracer.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/ptracer.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/ptracer.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/ptracer.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/ptracer.cc	2026-11-20 14:23:23.213366093 +0100
 @@ -432,6 +432,64 @@ bool GetThreadArea64(pid_t tid,
    return true;
  }
@@ -1071,10 +1046,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/ptracer.c
             GetThreadArea64(tid,
                             info->thread_context,
                             &info->thread_specific_data_address,
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/thread_info.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/linux/thread_info.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/thread_info.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/thread_info.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/thread_info.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/thread_info.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/linux/thread_info.h	2026-11-20 14:23:23.213758281 +0100
 @@ -34,6 +34,10 @@
  #include <asm/ptrace.h>
  #endif
@@ -1193,10 +1167,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/linux/thread_in
    //! \brief The thread-local storage address for the thread.
    LinuxVMAddress thread_specific_data_address;
  };
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context.h
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/misc/capture_context.h
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context.h
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context.h.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context.h
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context.h.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context.h	2026-11-20 14:23:23.214009118 +0100
 @@ -70,6 +70,7 @@ using NativeCPUContext = ucontext_t;
  //!     Linux               | ARM/ARM64    | `r0`/`x0`
  //!     Linux               | MIPS/MIPS64  | `$a0`
@@ -1205,10 +1178,9 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_co
  //!
  //!     Additionally, the value `LR` on ARM/ARM64 will be the return address of
  //!     this function.
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_linux.S
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/misc/capture_context_linux.S
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_linux.S
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_linux.S.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_linux.S
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_linux.S.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_linux.S	2026-11-20 14:23:23.214441498 +0100
 @@ -30,7 +30,7 @@
    .globl CAPTURECONTEXT_SYMBOL2
  #if defined(__i386__) || defined(__x86_64__)
@@ -1435,23 +1407,21 @@ Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_co
  #elif defined(__riscv)
  
    #define MCONTEXT_GREGS_OFFSET 176
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_test.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/misc/capture_context_test.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_test.cc
-@@ -48,7 +48,7 @@ void TestCaptureContext() {
-   uintptr_t pc = ProgramCounterFromContext(context_1);
- 
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test.cc	2026-11-20 14:28:12.422187566 +0100
+@@ -53,7 +53,7 @@ void TestCaptureContext() {
+ // in the entry block and the first `CaptureContext()` call lands more than 128
+ // bytes into `TestCaptureContext()`.
  #if !defined(ADDRESS_SANITIZER) && !defined(ARCH_CPU_MIPS_FAMILY) && \
--    !defined(MEMORY_SANITIZER)
-+    !defined(MEMORY_SANITIZER) && !defined(ARCH_CPU_PPC64_FAMILY)
+-    !defined(MEMORY_SANITIZER) &&                                    \
++    !defined(MEMORY_SANITIZER) && !defined(ARCH_CPU_PPC64_FAMILY) \
+     !(defined(ARCH_CPU_ARM64) && !defined(NDEBUG))
    // Sanitizers can cause enough code bloat that the “nearby” check would
    // likely fail.
-   const uintptr_t kReferencePC =
-Index: chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc
-===================================================================
---- chromium-156.0.8078.35.orig/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc
-+++ chromium-156.0.8078.35/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc
+diff -up chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc.0001-Implement-support-for-PPC64-on-Linux chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc
+--- chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc.0001-Implement-support-for-PPC64-on-Linux	2026-11-11 22:01:38.000000000 +0100
++++ chromium-158.0.8127.36/third_party/crashpad/crashpad/util/misc/capture_context_test_util_linux.cc	2026-11-20 14:23:23.215084547 +0100
 @@ -39,6 +39,8 @@ void SanityCheckContext(const NativeCPUC
  #elif defined(ARCH_CPU_RISCV64)
    EXPECT_EQ(context.uc_mcontext.__gregs[10],
