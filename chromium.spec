@@ -1341,7 +1341,7 @@ cp -a TypeScript-%{typescript_version}/tsc/tsgo  third_party/typescript/linux-am
 # ==============================================================================
 # 0. Select or Bootstrap Stage 0 Rust & Cargo Toolcahin
 # ==============================================================================
-%if 0%{?rhel}
+%if 0%{?rhel} == 9
 # Hop 1: System rustc (1.97) -> Stage 1 rustc + std/proc_macro (1.98.0)
 cat > %{_builddir}/bootstrap-1.98.toml << EOF
 change-id = 999999
