@@ -1301,7 +1301,7 @@ mkdir -p third_party/rust-toolchain/crubit/lib/third_party
 tar xf %{SOURCE22} -C third_party/rust-toolchain/crubit/lib/third_party
 
 # On EPEL 9/10.3, unpack the 1.98.0 and 1.99.0 source tarballs
-%if %{?rhel} == 9 || (0%{?rhel} == 10 && 0%{?rhel_minor_version} < 4)
+%if 0%{?rhel} == 9 || (0%{?rhel} == 10 && 0%{?rhel_minor_version} < 4)
 tar xf %{SOURCE24} -C %{_builddir}
 tar xf %{SOURCE25} -C %{_builddir}
 %endif
