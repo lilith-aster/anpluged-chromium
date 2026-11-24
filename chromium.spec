@@ -280,7 +280,7 @@
 %endif
 
 Name:	chromium
-Version: 158.0.8127.36
+Version: 158.0.8127.88
 Release: 1%{?dist}
 Summary: A WebKit (Blink) powered web browser that Google doesn't want you to use
 Url: http://www.chromium.org/Home
@@ -2110,6 +2110,11 @@ fi
 %endif
 
 %changelog
+* Tue Nov 24 2026 Than Ngo <than@redhat.com> - 158.0.8127.88-1
+  Update to 158.0.8127.88, include 1 security fix
+
+  Critical CVE-2026-134401: Improper input validation in Variations
+
 * Sat Nov 21 2026 Than Ngo <than@redhat.com> - 158.0.8127.36-1
 - Update to 158.0.8127.36, include 204 security fixes
   * CVE-2026-121101: Missing authorization in DevTools
