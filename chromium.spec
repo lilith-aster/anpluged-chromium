@@ -1116,8 +1116,8 @@ Qt6 UI for chromium.
 
 %patch -P300 -p1 -b .swiftshader-missing-include
 
-# llvm version <= 22 on el9/epel10.3
-%if (0%{?rhel} && 0%{?rhel} < 10) || (0%{?rhel} == 10 && 0%{?rhel_minor_version} < 4)
+# llvm version <= 22 on f44/el9/epel10.3
+%if 0%{?fedora} == 44 || 0%{?rhel} == 9 || (0%{?rhel} == 10 && 0%{?rhel_minor_version} < 4)
 %patch -P316 -p1 -b .clang++-unknown-argument
 %endif
 
