@@ -1,0 +1,15 @@
+# Nested repositories (each has its own history)
+/src/
+/depot_tools/
+/titanium/
+
+# gclient state
+/.cipd/
+/.gclient_entries
+/.gcs_entries
+/.gclient_previous_*
+/_bad_scm/
+/gclient.pid
+
+# Logs
+*.log
