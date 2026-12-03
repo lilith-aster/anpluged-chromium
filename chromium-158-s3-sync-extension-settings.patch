@@ -1,0 +1,2106 @@
+From 55306b3c3be53e5e6e83cf7d0e00535afca8a59a Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Fri, 4 Dec 2026 01:19:39 +0800
+Subject: [PATCH 2/4] [s3-sync] extensions: sync chrome.storage.sync through S3
+
+Drive the extension settings SyncableService (SyncStorageBackend,
+EXTENSION_SETTINGS) from an S3-compatible bucket, for builds that
+cannot use the Google sync server.
+
+- S3SettingsDocument: one JSON document per data type holding every
+  item and tombstone with a hybrid-logical timestamp and device id;
+  last writer wins, tombstones expire after 30 days.
+- S3SettingsSyncer: per sync cycle reads the document (conditional on
+  the cached ETag), merges pending local changes, applies remote
+  winners to the local storage through ProcessSyncChanges(), and writes
+  back with If-Match / If-None-Match: *, retrying on 412/409. Records
+  the time and error of each cycle.
+- S3SettingsSyncService: syncs when the browser becomes active, every
+  60 s while it stays active, 2 s after local changes, and once more
+  when it becomes inactive with unsent changes. The configuration is
+  read from profile prefs (extensions.s3_sync.*) and reloaded when it
+  changes. Syncing stays off while Chrome Sync syncs extensions, since
+  both would drive the same storage.
+- S3SettingsSyncService::Delegate holds the platform parts:
+  - Android: "active" is the app being in the foreground; the secret
+    access key is kept by S3SyncSecretStore, AES-GCM encrypted with an
+    Android Keystore key.
+  - Desktop: "active" is a browser window of the profile having focus;
+    the secret access key is encrypted with OSCrypt and stored in a
+    profile pref.
+
+Settings UIs follow in separate changes.
+
+Verified: Linux build of the extensions target and chrome; the Android
+sync engine (same document format and syncer) was verified between an
+arm64 phone and an x64 emulator against SeaweedFS, including
+concurrent writes.
+---
+ chrome/android/BUILD.gn                       |   1 +
+ chrome/android/chrome_java_sources.gni        |   1 +
+ .../extensions/s3sync/S3SyncSecretStore.java  | 130 ++++++
+ chrome/browser/extensions/BUILD.gn            |  16 +
+ chrome/browser/extensions/DEPS                |   1 +
+ ...browser_context_keyed_service_factories.cc |   2 +
+ .../api/storage/s3_settings_document.cc       | 174 ++++++++
+ .../api/storage/s3_settings_document.h        |  91 ++++
+ .../storage/s3_settings_document_unittest.cc  |  99 +++++
+ .../api/storage/s3_settings_sync_delegate.h   |  33 ++
+ .../s3_settings_sync_delegate_android.cc      |  79 ++++
+ .../s3_settings_sync_delegate_desktop.cc      | 157 +++++++
+ .../api/storage/s3_settings_sync_service.cc   | 250 +++++++++++
+ .../api/storage/s3_settings_sync_service.h    | 193 +++++++++
+ .../s3_settings_sync_service_factory.cc       |  60 +++
+ .../s3_settings_sync_service_factory.h        |  43 ++
+ .../api/storage/s3_settings_syncer.cc         | 390 ++++++++++++++++++
+ .../api/storage/s3_settings_syncer.h          | 130 ++++++
+ 18 files changed, 1850 insertions(+)
+ create mode 100644 chrome/android/java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_document.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_document.h
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_document_unittest.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_delegate_android.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_delegate_desktop.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_service.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_service.h
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_syncer.cc
+ create mode 100644 chrome/browser/extensions/api/storage/s3_settings_syncer.h
+
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index e3e9d0318a..52b6aac597 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -2839,6 +2839,7 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/download/service/DownloadBackgroundTaskCallback.java",
+       "java/src/org/chromium/chrome/browser/download/service/DownloadTaskScheduler.java",
+       "java/src/org/chromium/chrome/browser/enterprise/PlatformAuthEntraTokensReader.java",
++      "java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java",
+       "java/src/org/chromium/chrome/browser/feedback/ConnectivityChecker.java",
+       "java/src/org/chromium/chrome/browser/feedback/ScreenshotTask.java",
+       "java/src/org/chromium/chrome/browser/firstrun/FirstRunUtils.java",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 21b0b69ba1..77ba73bbe9 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -689,6 +689,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/dragdrop/ChromeTabbedOnDragListener.java",
+   "java/src/org/chromium/chrome/browser/dragdrop/DragAndDropLauncherActivity.java",
+   "java/src/org/chromium/chrome/browser/enterprise/PlatformAuthEntraTokensReader.java",
++  "java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java",
+   "java/src/org/chromium/chrome/browser/externalnav/ExternalNavigationDelegateImpl.java",
+   "java/src/org/chromium/chrome/browser/externalnav/IntentWithRequestMetadataHandler.java",
+   "java/src/org/chromium/chrome/browser/feedback/ChromeFeedbackCollector.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java b/chrome/android/java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java
+new file mode 100644
+index 0000000000..2600daac85
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/extensions/s3sync/S3SyncSecretStore.java
+@@ -0,0 +1,130 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.extensions.s3sync;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.util.Base64;
++
++import org.jni_zero.CalledByNative;
++import org.jni_zero.JniType;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.base.Log;
++import org.chromium.base.StrictModeContext;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.nio.charset.StandardCharsets;
++import java.security.GeneralSecurityException;
++import java.security.KeyStore;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++
++/**
++ * Keeps the S3 secret access key encrypted with an AES-GCM key held by the Android Keystore, so
++ * that the key never appears in plain text in the profile or app data. Used by the native
++ * S3SettingsSyncService.
++ */
++@NullMarked
++final class S3SyncSecretStore {
++    private static final String TAG = "S3SyncSecretStore";
++    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
++    private static final String KEY_ALIAS = "s3_sync_secret_access_key";
++    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
++    private static final int GCM_TAG_LENGTH_BITS = 128;
++    private static final String PREFS_FILE = "s3_sync";
++    private static final String PREF_IV = "secret_access_key_iv";
++    private static final String PREF_CIPHERTEXT = "secret_access_key";
++
++    private S3SyncSecretStore() {}
++
++    /** Returns the stored secret access key, or an empty string if none is stored. */
++    @CalledByNative
++    static @JniType("std::string") String getSecretAccessKey() {
++        SharedPreferences prefs = getPrefs();
++        String iv = prefs.getString(PREF_IV, null);
++        String ciphertext = prefs.getString(PREF_CIPHERTEXT, null);
++        if (iv == null || ciphertext == null) return "";
++        try {
++            SecretKey key = getKey();
++            if (key == null) return "";
++            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
++            cipher.init(
++                    Cipher.DECRYPT_MODE,
++                    key,
++                    new GCMParameterSpec(GCM_TAG_LENGTH_BITS, Base64.decode(iv, Base64.NO_WRAP)));
++            byte[] plaintext = cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP));
++            return new String(plaintext, StandardCharsets.UTF_8);
++        } catch (GeneralSecurityException | IllegalArgumentException e) {
++            Log.e(TAG, "Failed to decrypt the secret access key.", e);
++            return "";
++        }
++    }
++
++    /** Returns whether a secret access key is stored. */
++    @CalledByNative
++    static boolean hasSecretAccessKey() {
++        return getPrefs().contains(PREF_CIPHERTEXT);
++    }
++
++    /** Encrypts and stores {@code secret}; an empty value removes the stored key. */
++    @CalledByNative
++    static void setSecretAccessKey(@JniType("std::string") String secret) {
++        SharedPreferences.Editor editor = getPrefs().edit();
++        if (secret.isEmpty()) {
++            editor.remove(PREF_IV).remove(PREF_CIPHERTEXT).apply();
++            return;
++        }
++        try {
++            SecretKey key = getKey();
++            if (key == null) key = createKey();
++            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
++            cipher.init(Cipher.ENCRYPT_MODE, key);
++            byte[] ciphertext = cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8));
++            editor.putString(PREF_IV, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
++                    .putString(PREF_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
++                    .apply();
++        } catch (GeneralSecurityException e) {
++            Log.e(TAG, "Failed to encrypt the secret access key.", e);
++        }
++    }
++
++    private static SharedPreferences getPrefs() {
++        try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
++            return ContextUtils.getApplicationContext()
++                    .getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
++        }
++    }
++
++    private static @Nullable SecretKey getKey() throws GeneralSecurityException {
++        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
++        try {
++            keyStore.load(null);
++        } catch (java.io.IOException e) {
++            throw new GeneralSecurityException(e);
++        }
++        return (SecretKey) keyStore.getKey(KEY_ALIAS, null);
++    }
++
++    private static SecretKey createKey() throws GeneralSecurityException {
++        KeyGenerator generator =
++                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
++        generator.init(
++                new KeyGenParameterSpec.Builder(
++                                KEY_ALIAS,
++                                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                        .setKeySize(256)
++                        .build());
++        return generator.generateKey();
++    }
++}
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index aa70420081..32d666aa40 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -161,6 +161,15 @@ source_set("extensions") {
+     "api/storage/managed_value_store_cache.h",
+     "api/storage/policy_value_store.cc",
+     "api/storage/policy_value_store.h",
++    "api/storage/s3_settings_document.cc",
++    "api/storage/s3_settings_document.h",
++    "api/storage/s3_settings_sync_delegate.h",
++    "api/storage/s3_settings_sync_service.cc",
++    "api/storage/s3_settings_sync_service.h",
++    "api/storage/s3_settings_sync_service_factory.cc",
++    "api/storage/s3_settings_sync_service_factory.h",
++    "api/storage/s3_settings_syncer.cc",
++    "api/storage/s3_settings_syncer.h",
+     "api/storage/setting_sync_data.cc",
+     "api/storage/setting_sync_data.h",
+     "api/storage/settings_sync_processor.cc",
+@@ -609,6 +618,7 @@ source_set("extensions") {
+     "//components/privacy_sandbox:privacy_sandbox_prefs",
+     "//components/proxy_config",
+     "//components/renderer_context_menu",
++    "//components/s3_sync",
+     "//components/safe_browsing/content/browser",
+     "//components/safe_browsing/core/browser:safe_browsing_metrics_collector",
+     "//components/safe_browsing/core/browser/db:database_manager",
+@@ -621,6 +631,7 @@ source_set("extensions") {
+     "//components/signin/public/browser",
+     "//components/spellcheck/browser",
+     "//components/supervised_user/core/browser",
++    "//components/sync",
+     "//components/tabs:public",
+     "//components/universal_optout",
+     "//components/update_client",
+@@ -688,6 +699,7 @@ source_set("extensions") {
+     sources += [
+       "api/chrome_extensions_api_client_android.cc",
+       "api/management/chrome_management_api_delegate_android.cc",
++      "api/storage/s3_settings_sync_delegate_android.cc",
+       "api/tabs/tabs_event_router_platform_delegate_android.cc",
+       "api/tabs/tabs_event_router_platform_delegate_android.h",
+       "api/tabs/windows_util_android.cc",
+@@ -726,6 +738,7 @@ source_set("extensions") {
+   } else {
+     sources += [
+       "api/chrome_extensions_api_client_non_android.cc",
++      "api/storage/s3_settings_sync_delegate_desktop.cc",
+       "api/tabs/tabs_event_router_platform_delegate_non_android.cc",
+       "api/tabs/tabs_event_router_platform_delegate_non_android.h",
+       "chrome_app_icon_loader.cc",
+@@ -747,6 +760,8 @@ source_set("extensions") {
+       "//chrome/browser/ui/interaction",
+       "//chrome/browser/ui/user_education",
+       "//chrome/browser/ui/web_applications:launch_utils",
++      "//components/os_crypt/async/browser",
++      "//components/os_crypt/async/common",
+       "//extensions/browser/mime_handler",
+       "//extensions/browser/mime_handler:stream_container",
+     ]
+@@ -1997,6 +2012,7 @@ source_set("unit_tests") {
+     "api/runtime/chrome_runtime_api_delegate_unittest.cc",
+     "api/storage/managed_value_store_cache_unittest.cc",
+     "api/storage/policy_value_store_unittest.cc",
++    "api/storage/s3_settings_document_unittest.cc",
+     "api/storage/settings_sync_unittest.cc",
+     "api/storage/storage_session_unittest.cc",
+     "api/tabs/windows_util_unittest.cc",
+diff --git a/chrome/browser/extensions/DEPS b/chrome/browser/extensions/DEPS
+index 71589622ba..2c5aeaceec 100644
+--- a/chrome/browser/extensions/DEPS
++++ b/chrome/browser/extensions/DEPS
+@@ -4,6 +4,7 @@ include_rules = [
+   "+components/guest_view/common",
+   "+components/security_state/content",
+   "+components/live_caption",
++  "+components/s3_sync",
+   "+components/split_tabs",
+   "+components/tabs/public",
+   "+components/app_icon_loader",
+diff --git a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+index 9758702292..26e65805b6 100644
+--- a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
++++ b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/extensions/api/reading_list/reading_list_event_router_factory.h"
+ #include "chrome/browser/extensions/api/sessions/sessions_api.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h"
+ #include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
+ #include "chrome/browser/extensions/api/tab_groups/tab_groups_event_router_factory.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_windows_api.h"
+@@ -100,6 +101,7 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
+   extensions::PreferenceAPI::GetFactoryInstance();
+   extensions::ProcessesAPI::GetFactoryInstance();
+   extensions::ReadingListEventRouterFactory::GetInstance();
++  extensions::S3SettingsSyncServiceFactory::GetInstance();
+   extensions::SessionsAPI::GetFactoryInstance();
+   extensions::SidePanelService::GetFactoryInstance();
+   extensions::TabCaptureRegistry::GetFactoryInstance();
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_document.cc b/chrome/browser/extensions/api/storage/s3_settings_document.cc
+new file mode 100644
+index 0000000000..0313128c99
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_document.cc
+@@ -0,0 +1,174 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_document.h"
++
++#include <algorithm>
++#include <tuple>
++#include <utility>
++
++#include "base/containers/map_util.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/extensions/api/storage/settings_sync_util.h"
++#include "components/crx_file/id_util.h"
++
++namespace extensions {
++
++namespace {
++
++// Bump when the serialized format changes incompatibly. Documents with a
++// different format are not read, and therefore never overwritten.
++constexpr int kFormatVersion = 1;
++
++constexpr char kFormatKey[] = "format";
++constexpr char kEntriesKey[] = "entries";
++constexpr char kExtensionIdKey[] = "extension_id";
++constexpr char kItemKey[] = "key";
++constexpr char kValueKey[] = "value";
++constexpr char kTimestampKey[] = "timestamp";
++constexpr char kDeviceIdKey[] = "device_id";
++
++std::optional<S3SettingsEntry> ParseEntry(base::DictValue& dict) {
++  const std::string* extension_id = dict.FindString(kExtensionIdKey);
++  const std::string* key = dict.FindString(kItemKey);
++  const std::string* timestamp = dict.FindString(kTimestampKey);
++  const std::string* device_id = dict.FindString(kDeviceIdKey);
++  int64_t timestamp_ms = 0;
++  if (!extension_id || !crx_file::id_util::IdIsValid(*extension_id) || !key ||
++      !timestamp || !base::StringToInt64(*timestamp, &timestamp_ms) ||
++      !device_id) {
++    return std::nullopt;
++  }
++  return S3SettingsEntry(*extension_id, *key, dict.Extract(kValueKey),
++                         timestamp_ms, *device_id);
++}
++
++}  // namespace
++
++S3SettingsEntry::S3SettingsEntry() = default;
++
++S3SettingsEntry::S3SettingsEntry(ExtensionId extension_id,
++                                 std::string key,
++                                 std::optional<base::Value> value,
++                                 int64_t timestamp_ms,
++                                 std::string device_id)
++    : extension_id(std::move(extension_id)),
++      key(std::move(key)),
++      value(std::move(value)),
++      timestamp_ms(timestamp_ms),
++      device_id(std::move(device_id)) {}
++
++S3SettingsEntry::S3SettingsEntry(const S3SettingsEntry& other)
++    : extension_id(other.extension_id),
++      key(other.key),
++      value(other.value ? std::make_optional(other.value->Clone())
++                        : std::nullopt),
++      timestamp_ms(other.timestamp_ms),
++      device_id(other.device_id) {}
++
++S3SettingsEntry& S3SettingsEntry::operator=(const S3SettingsEntry& other) {
++  if (this != &other) {
++    *this = S3SettingsEntry(other);
++  }
++  return *this;
++}
++
++S3SettingsEntry::S3SettingsEntry(S3SettingsEntry&&) = default;
++S3SettingsEntry& S3SettingsEntry::operator=(S3SettingsEntry&&) = default;
++S3SettingsEntry::~S3SettingsEntry() = default;
++
++std::string S3SettingsEntry::GetClientTag() const {
++  return settings_sync_util::ConstructClientTag(extension_id, key);
++}
++
++bool S3SettingsEntry::Supersedes(const S3SettingsEntry& other) const {
++  return std::tie(timestamp_ms, device_id) >
++         std::tie(other.timestamp_ms, other.device_id);
++}
++
++S3SettingsDocument::S3SettingsDocument() = default;
++S3SettingsDocument::S3SettingsDocument(const S3SettingsDocument&) = default;
++S3SettingsDocument& S3SettingsDocument::operator=(const S3SettingsDocument&) =
++    default;
++S3SettingsDocument::S3SettingsDocument(S3SettingsDocument&&) = default;
++S3SettingsDocument& S3SettingsDocument::operator=(S3SettingsDocument&&) =
++    default;
++S3SettingsDocument::~S3SettingsDocument() = default;
++
++// static
++std::optional<S3SettingsDocument> S3SettingsDocument::Parse(
++    std::string_view json) {
++  std::optional<base::DictValue> root =
++      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  if (!root || root->FindInt(kFormatKey) != kFormatVersion) {
++    return std::nullopt;
++  }
++  base::ListValue* entries = root->FindList(kEntriesKey);
++  if (!entries) {
++    return std::nullopt;
++  }
++
++  S3SettingsDocument document;
++  for (base::Value& entry_value : *entries) {
++    if (!entry_value.is_dict()) {
++      continue;
++    }
++    std::optional<S3SettingsEntry> entry = ParseEntry(entry_value.GetDict());
++    if (entry) {
++      document.Apply(*entry);
++    }
++  }
++  return document;
++}
++
++std::string S3SettingsDocument::Serialize() const {
++  base::ListValue entries;
++  for (const auto& [tag, entry] : entries_) {
++    base::DictValue dict;
++    dict.Set(kExtensionIdKey, entry.extension_id);
++    dict.Set(kItemKey, entry.key);
++    if (entry.value) {
++      dict.Set(kValueKey, entry.value->Clone());
++    }
++    dict.Set(kTimestampKey, base::NumberToString(entry.timestamp_ms));
++    dict.Set(kDeviceIdKey, entry.device_id);
++    entries.Append(std::move(dict));
++  }
++  base::DictValue root;
++  root.Set(kFormatKey, kFormatVersion);
++  root.Set(kEntriesKey, std::move(entries));
++  return base::WriteJson(root).value_or("");
++}
++
++bool S3SettingsDocument::Apply(const S3SettingsEntry& entry) {
++  std::string tag = entry.GetClientTag();
++  S3SettingsEntry* existing = base::FindOrNull(entries_, tag);
++  if (!existing) {
++    entries_.emplace(std::move(tag), entry);
++    return true;
++  }
++  if (!entry.Supersedes(*existing)) {
++    return false;
++  }
++  *existing = entry;
++  return true;
++}
++
++void S3SettingsDocument::DropTombstonesBefore(int64_t cutoff_ms) {
++  std::erase_if(entries_, [cutoff_ms](const auto& item) {
++    return !item.second.value && item.second.timestamp_ms < cutoff_ms;
++  });
++}
++
++int64_t S3SettingsDocument::GetMaxTimestamp() const {
++  int64_t max_timestamp = 0;
++  for (const auto& [tag, entry] : entries_) {
++    max_timestamp = std::max(max_timestamp, entry.timestamp_ms);
++  }
++  return max_timestamp;
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_document.h b/chrome/browser/extensions/api/storage/s3_settings_document.h
+new file mode 100644
+index 0000000000..7c86b59834
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_document.h
+@@ -0,0 +1,91 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_DOCUMENT_H_
++#define CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_DOCUMENT_H_
++
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/values.h"
++#include "extensions/common/extension_id.h"
++
++namespace extensions {
++
++// One synced chrome.storage.sync item, or the tombstone of a deleted one.
++struct S3SettingsEntry {
++  S3SettingsEntry();
++  S3SettingsEntry(ExtensionId extension_id,
++                  std::string key,
++                  std::optional<base::Value> value,
++                  int64_t timestamp_ms,
++                  std::string device_id);
++  S3SettingsEntry(const S3SettingsEntry&);
++  S3SettingsEntry& operator=(const S3SettingsEntry&);
++  S3SettingsEntry(S3SettingsEntry&&);
++  S3SettingsEntry& operator=(S3SettingsEntry&&);
++  ~S3SettingsEntry();
++
++  friend bool operator==(const S3SettingsEntry&,
++                         const S3SettingsEntry&) = default;
++
++  // Returns the key identifying the item across devices.
++  std::string GetClientTag() const;
++
++  // Last writer wins: returns true if this entry supersedes `other`, ordering
++  // by timestamp and then by device id.
++  bool Supersedes(const S3SettingsEntry& other) const;
++
++  ExtensionId extension_id;
++  std::string key;
++  // Unset for a deleted item.
++  std::optional<base::Value> value;
++  // Hybrid logical clock value, in milliseconds since the Unix epoch.
++  int64_t timestamp_ms = 0;
++  std::string device_id;
++};
++
++// The state of one sync data type as stored in the bucket: every item and
++// tombstone, keyed by client tag. Serialized as JSON.
++class S3SettingsDocument {
++ public:
++  using EntryMap = std::map<std::string, S3SettingsEntry>;
++
++  S3SettingsDocument();
++  S3SettingsDocument(const S3SettingsDocument&);
++  S3SettingsDocument& operator=(const S3SettingsDocument&);
++  S3SettingsDocument(S3SettingsDocument&&);
++  S3SettingsDocument& operator=(S3SettingsDocument&&);
++  ~S3SettingsDocument();
++
++  friend bool operator==(const S3SettingsDocument&,
++                         const S3SettingsDocument&) = default;
++
++  // Returns nullopt if `json` is not a document of a supported format.
++  // Malformed entries are skipped.
++  static std::optional<S3SettingsDocument> Parse(std::string_view json);
++  std::string Serialize() const;
++
++  // Stores `entry` unless the current entry for the same item supersedes it.
++  // Returns true if the document changed.
++  bool Apply(const S3SettingsEntry& entry);
++
++  // Removes tombstones written before `cutoff_ms`.
++  void DropTombstonesBefore(int64_t cutoff_ms);
++
++  // Returns the largest timestamp of any entry, or 0 for an empty document.
++  int64_t GetMaxTimestamp() const;
++
++  const EntryMap& entries() const { return entries_; }
++
++ private:
++  EntryMap entries_;
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_DOCUMENT_H_
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_document_unittest.cc b/chrome/browser/extensions/api/storage/s3_settings_document_unittest.cc
+new file mode 100644
+index 0000000000..90356d47be
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_document_unittest.cc
+@@ -0,0 +1,99 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_document.h"
++
++#include <optional>
++#include <string>
++
++#include "base/values.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace extensions {
++namespace {
++
++constexpr char kExtensionId[] = "abcdefghijklmnopabcdefghijklmnop";
++
++S3SettingsEntry MakeEntry(std::string key,
++                          std::optional<base::Value> value,
++                          int64_t timestamp_ms,
++                          std::string device_id) {
++  return S3SettingsEntry(kExtensionId, std::move(key), std::move(value),
++                         timestamp_ms, std::move(device_id));
++}
++
++TEST(S3SettingsDocumentTest, LastWriterWins) {
++  S3SettingsDocument document;
++  EXPECT_TRUE(document.Apply(MakeEntry("k", base::Value(1), 10, "a")));
++  // Older write loses.
++  EXPECT_FALSE(document.Apply(MakeEntry("k", base::Value(2), 9, "z")));
++  // Same timestamp: higher device id wins.
++  EXPECT_TRUE(document.Apply(MakeEntry("k", base::Value(3), 10, "b")));
++  EXPECT_FALSE(document.Apply(MakeEntry("k", base::Value(4), 10, "a")));
++  // Identical entry is not a change.
++  EXPECT_FALSE(document.Apply(MakeEntry("k", base::Value(3), 10, "b")));
++  // Newer deletion wins.
++  EXPECT_TRUE(document.Apply(MakeEntry("k", std::nullopt, 11, "a")));
++
++  ASSERT_EQ(1u, document.entries().size());
++  const S3SettingsEntry& entry = document.entries().begin()->second;
++  EXPECT_EQ(std::string(kExtensionId) + "/k", entry.GetClientTag());
++  EXPECT_FALSE(entry.value);
++  EXPECT_EQ(11, entry.timestamp_ms);
++  EXPECT_EQ(11, document.GetMaxTimestamp());
++}
++
++TEST(S3SettingsDocumentTest, SerializeRoundTrip) {
++  S3SettingsDocument document;
++  base::DictValue dict;
++  dict.Set("nested", base::ListValue().Append("x").Append(2));
++  document.Apply(MakeEntry("dict", base::Value(std::move(dict)), 1733240000123,
++                           "device-a"));
++  document.Apply(MakeEntry("deleted", std::nullopt, 1733240000456, "device-b"));
++
++  std::optional<S3SettingsDocument> parsed =
++      S3SettingsDocument::Parse(document.Serialize());
++  ASSERT_TRUE(parsed);
++  EXPECT_EQ(document, *parsed);
++}
++
++TEST(S3SettingsDocumentTest, ParseRejectsUnknownFormat) {
++  EXPECT_FALSE(S3SettingsDocument::Parse(""));
++  EXPECT_FALSE(S3SettingsDocument::Parse("[]"));
++  EXPECT_FALSE(S3SettingsDocument::Parse(R"({"format": 2, "entries": []})"));
++  EXPECT_FALSE(S3SettingsDocument::Parse(R"({"format": 1})"));
++  EXPECT_TRUE(S3SettingsDocument::Parse(R"({"format": 1, "entries": []})"));
++}
++
++TEST(S3SettingsDocumentTest, ParseSkipsMalformedEntries) {
++  std::optional<S3SettingsDocument> document =
++      S3SettingsDocument::Parse(R"({"format": 1, "entries": [
++        {"extension_id": "abcdefghijklmnopabcdefghijklmnop", "key": "ok",
++         "value": true, "timestamp": "5", "device_id": "d"},
++        {"extension_id": "not-an-id", "key": "k", "value": 1,
++         "timestamp": "5", "device_id": "d"},
++        {"extension_id": "abcdefghijklmnopabcdefghijklmnop", "key": "k",
++         "value": 1, "timestamp": 5, "device_id": "d"},
++        "garbage"
++      ]})");
++  ASSERT_TRUE(document);
++  ASSERT_EQ(1u, document->entries().size());
++  EXPECT_EQ(base::Value(true), document->entries().begin()->second.value);
++}
++
++TEST(S3SettingsDocumentTest, DropTombstonesBefore) {
++  S3SettingsDocument document;
++  document.Apply(MakeEntry("old-deleted", std::nullopt, 5, "d"));
++  document.Apply(MakeEntry("new-deleted", std::nullopt, 15, "d"));
++  document.Apply(MakeEntry("old-value", base::Value(1), 5, "d"));
++
++  document.DropTombstonesBefore(10);
++
++  EXPECT_EQ(2u, document.entries().size());
++  EXPECT_FALSE(
++      document.entries().contains(std::string(kExtensionId) + "/old-deleted"));
++}
++
++}  // namespace
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h
+new file mode 100644
+index 0000000000..47d4376550
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_DELEGATE_H_
++#define CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_DELEGATE_H_
++
++#include <memory>
++
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service.h"
++
++class Profile;
++
++namespace user_prefs {
++class PrefRegistrySyncable;
++}  // namespace user_prefs
++
++namespace extensions {
++
++// Platform parts of S3SettingsSyncService, implemented in
++// s3_settings_sync_delegate_android.cc and
++// s3_settings_sync_delegate_desktop.cc.
++
++// Registers the profile prefs the delegate uses, if any.
++void RegisterS3SettingsSyncDelegatePrefs(
++    user_prefs::PrefRegistrySyncable* registry);
++
++std::unique_ptr<S3SettingsSyncService::Delegate> CreateS3SettingsSyncDelegate(
++    Profile* profile);
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_DELEGATE_H_
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_android.cc b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_android.cc
+new file mode 100644
+index 0000000000..1c0c7ec9c9
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_android.cc
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h"
++
++#include <string>
++#include <utility>
++
++#include "base/android/application_status_listener.h"
++#include "base/android/jni_android.h"
++#include "base/android/jni_string.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++
++// Must come after all headers that specialize FromJniType() / ToJniType().
++#include "chrome/android/chrome_jni_headers/S3SyncSecretStore_jni.h"
++
++namespace extensions {
++
++namespace {
++
++// The app is active while it is in the foreground. The secret access key is
++// kept by the Java S3SyncSecretStore, encrypted with an Android Keystore key.
++class S3SettingsSyncDelegateAndroid : public S3SettingsSyncService::Delegate {
++ public:
++  S3SettingsSyncDelegateAndroid() = default;
++  S3SettingsSyncDelegateAndroid(const S3SettingsSyncDelegateAndroid&) = delete;
++  S3SettingsSyncDelegateAndroid& operator=(
++      const S3SettingsSyncDelegateAndroid&) = delete;
++  ~S3SettingsSyncDelegateAndroid() override = default;
++
++  // S3SettingsSyncService::Delegate:
++  void Start(base::RepeatingClosure on_activity_changed) override {
++    app_status_listener_ = base::android::ApplicationStatusListener::New(
++        base::IgnoreArgs<base::android::ApplicationState>(
++            std::move(on_activity_changed)));
++  }
++
++  bool IsBrowserActive() const override {
++    return base::android::ApplicationStatusListener::GetState() ==
++           base::android::APPLICATION_STATE_HAS_RUNNING_ACTIVITIES;
++  }
++
++  void GetSecretAccessKey(
++      base::OnceCallback<void(std::string)> callback) override {
++    std::move(callback).Run(Java_S3SyncSecretStore_getSecretAccessKey(
++        base::android::AttachCurrentThread()));
++  }
++
++  void SetSecretAccessKey(const std::string& secret,
++                          base::OnceClosure done) override {
++    Java_S3SyncSecretStore_setSecretAccessKey(
++        base::android::AttachCurrentThread(), secret);
++    std::move(done).Run();
++  }
++
++  bool HasSecretAccessKey() const override {
++    return Java_S3SyncSecretStore_hasSecretAccessKey(
++        base::android::AttachCurrentThread());
++  }
++
++ private:
++  std::unique_ptr<base::android::ApplicationStatusListener>
++      app_status_listener_;
++};
++
++}  // namespace
++
++void RegisterS3SettingsSyncDelegatePrefs(
++    user_prefs::PrefRegistrySyncable* registry) {}
++
++std::unique_ptr<S3SettingsSyncService::Delegate> CreateS3SettingsSyncDelegate(
++    Profile* profile) {
++  return std::make_unique<S3SettingsSyncDelegateAndroid>();
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_desktop.cc b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_desktop.cc
+new file mode 100644
+index 0000000000..4b2ef6d53b
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_delegate_desktop.cc
+@@ -0,0 +1,157 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "components/os_crypt/async/browser/os_crypt_async.h"
++#include "components/os_crypt/async/common/encryptor.h"
++#include "components/pref_registry/pref_registry_syncable.h"
++#include "components/prefs/pref_service.h"
++
++namespace extensions {
++
++namespace {
++
++// Base64 of the secret access key encrypted with OSCrypt.
++constexpr char kEncryptedSecretAccessKeyPref[] =
++    "extensions.s3_sync.encrypted_secret_access_key";
++
++// The browser is active while one of the profile's browser windows has focus.
++// The secret access key is encrypted with OSCrypt and stored in a profile
++// pref.
++class S3SettingsSyncDelegateDesktop : public S3SettingsSyncService::Delegate,
++                                      public BrowserCollectionObserver {
++ public:
++  explicit S3SettingsSyncDelegateDesktop(Profile* profile) : profile_(profile) {
++    g_browser_process->os_crypt_async()->GetInstance(
++        base::BindOnce(&S3SettingsSyncDelegateDesktop::OnEncryptorReady,
++                       weak_ptr_factory_.GetWeakPtr()));
++  }
++  S3SettingsSyncDelegateDesktop(const S3SettingsSyncDelegateDesktop&) = delete;
++  S3SettingsSyncDelegateDesktop& operator=(
++      const S3SettingsSyncDelegateDesktop&) = delete;
++  ~S3SettingsSyncDelegateDesktop() override = default;
++
++  // S3SettingsSyncService::Delegate:
++  void Start(base::RepeatingClosure on_activity_changed) override {
++    on_activity_changed_ = std::move(on_activity_changed);
++    browser_collection_observation_.Observe(
++        ProfileBrowserCollection::GetForProfile(profile_));
++  }
++
++  bool IsBrowserActive() const override {
++    bool active = false;
++    ProfileBrowserCollection::GetForProfile(profile_)->ForEach(
++        [&active](BrowserWindowInterface* browser) {
++          active = browser->IsActive();
++          return !active;
++        });
++    return active;
++  }
++
++  void GetSecretAccessKey(
++      base::OnceCallback<void(std::string)> callback) override {
++    RunWithEncryptor(base::BindOnce(
++        [](PrefService* prefs, base::OnceCallback<void(std::string)> callback,
++           const os_crypt_async::Encryptor& encryptor) {
++          std::string ciphertext;
++          std::string secret;
++          if (!base::Base64Decode(
++                  prefs->GetString(kEncryptedSecretAccessKeyPref),
++                  &ciphertext) ||
++              !encryptor.DecryptString(ciphertext, &secret)) {
++            secret.clear();
++          }
++          std::move(callback).Run(std::move(secret));
++        },
++        profile_->GetPrefs(), std::move(callback)));
++  }
++
++  void SetSecretAccessKey(const std::string& secret,
++                          base::OnceClosure done) override {
++    RunWithEncryptor(base::BindOnce(
++        [](PrefService* prefs, const std::string& secret,
++           base::OnceClosure done, const os_crypt_async::Encryptor& encryptor) {
++          std::string ciphertext;
++          if (encryptor.EncryptString(secret, &ciphertext)) {
++            prefs->SetString(kEncryptedSecretAccessKeyPref,
++                             base::Base64Encode(ciphertext));
++          }
++          std::move(done).Run();
++        },
++        profile_->GetPrefs(), secret, std::move(done)));
++  }
++
++  bool HasSecretAccessKey() const override {
++    return !profile_->GetPrefs()
++                ->GetString(kEncryptedSecretAccessKeyPref)
++                .empty();
++  }
++
++  // BrowserCollectionObserver:
++  void OnBrowserActivated(BrowserWindowInterface* browser) override {
++    on_activity_changed_.Run();
++  }
++
++  void OnBrowserDeactivated(BrowserWindowInterface* browser) override {
++    on_activity_changed_.Run();
++  }
++
++ private:
++  using EncryptorTask =
++      base::OnceCallback<void(const os_crypt_async::Encryptor&)>;
++
++  // Runs `task` once the encryptor is available.
++  void RunWithEncryptor(EncryptorTask task) {
++    if (encryptor_) {
++      std::move(task).Run(*encryptor_);
++      return;
++    }
++    pending_tasks_.push_back(std::move(task));
++  }
++
++  void OnEncryptorReady(scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++    encryptor_ = std::move(encryptor);
++    for (EncryptorTask& task : std::exchange(pending_tasks_, {})) {
++      std::move(task).Run(*encryptor_);
++    }
++  }
++
++  const raw_ptr<Profile> profile_;
++  base::RepeatingClosure on_activity_changed_;
++  scoped_refptr<os_crypt_async::Encryptor> encryptor_;
++  std::vector<EncryptorTask> pending_tasks_;
++  base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
++      browser_collection_observation_{this};
++  base::WeakPtrFactory<S3SettingsSyncDelegateDesktop> weak_ptr_factory_{this};
++};
++
++}  // namespace
++
++void RegisterS3SettingsSyncDelegatePrefs(
++    user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterStringPref(kEncryptedSecretAccessKeyPref, std::string());
++}
++
++std::unique_ptr<S3SettingsSyncService::Delegate> CreateS3SettingsSyncDelegate(
++    Profile* profile) {
++  return std::make_unique<S3SettingsSyncDelegateDesktop>(profile);
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_service.cc b/chrome/browser/extensions/api/storage/s3_settings_sync_service.cc
+new file mode 100644
+index 0000000000..38403a6729
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_service.cc
+@@ -0,0 +1,250 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/time/default_clock.h"
++#include "base/uuid.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_syncer.h"
++#include "components/pref_registry/pref_registry_syncable.h"
++#include "components/prefs/pref_service.h"
++#include "components/s3_sync/s3_client.h"
++#include "components/sync/base/data_type.h"
++#include "components/sync/base/user_selectable_type.h"
++#include "components/sync/service/sync_user_settings.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/storage_partition.h"
++
++namespace extensions {
++
++namespace {
++
++constexpr char kExtensionSettingsObject[] =
++    "storage_sync/extension_settings.json";
++
++constexpr base::TimeDelta kPollInterval = base::Seconds(60);
++
++}  // namespace
++
++// static
++void S3SettingsSyncService::RegisterProfilePrefs(
++    user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterBooleanPref(kEnabledPref, false);
++  registry->RegisterStringPref(kEndpointPref, std::string());
++  registry->RegisterStringPref(kRegionPref, kDefaultRegion);
++  registry->RegisterStringPref(kBucketPref, std::string());
++  registry->RegisterStringPref(kPrefixPref, kDefaultPrefix);
++  registry->RegisterStringPref(kAccessKeyIdPref, std::string());
++  registry->RegisterStringPref(kDeviceIdPref, std::string());
++}
++
++S3SettingsSyncService::S3SettingsSyncService(content::BrowserContext* context,
++                                             PrefService* prefs,
++                                             syncer::SyncService* sync_service,
++                                             std::unique_ptr<Delegate> delegate)
++    : context_(context),
++      prefs_(prefs),
++      sync_service_(sync_service),
++      delegate_(std::move(delegate)) {
++  if (sync_service_) {
++    sync_service_observation_.Observe(sync_service_);
++  }
++  delegate_->Start(
++      base::BindRepeating(&S3SettingsSyncService::OnActivityChanged,
++                          weak_ptr_factory_.GetWeakPtr()));
++  ReloadConfig();
++}
++
++S3SettingsSyncService::~S3SettingsSyncService() = default;
++
++S3SettingsSyncService::Settings S3SettingsSyncService::GetSettings() const {
++  Settings settings;
++  settings.enabled = prefs_->GetBoolean(kEnabledPref);
++  settings.endpoint = prefs_->GetString(kEndpointPref);
++  settings.region = prefs_->GetString(kRegionPref);
++  settings.bucket = prefs_->GetString(kBucketPref);
++  settings.prefix = prefs_->GetString(kPrefixPref);
++  settings.access_key_id = prefs_->GetString(kAccessKeyIdPref);
++  return settings;
++}
++
++void S3SettingsSyncService::SetSettings(const Settings& settings) {
++  prefs_->SetBoolean(kEnabledPref, settings.enabled);
++  prefs_->SetString(kEndpointPref, settings.endpoint);
++  prefs_->SetString(kRegionPref, settings.region);
++  prefs_->SetString(kBucketPref, settings.bucket);
++  prefs_->SetString(kPrefixPref, settings.prefix);
++  prefs_->SetString(kAccessKeyIdPref, settings.access_key_id);
++  ReloadConfig();
++}
++
++bool S3SettingsSyncService::HasSecretAccessKey() const {
++  return delegate_->HasSecretAccessKey();
++}
++
++void S3SettingsSyncService::SetSecretAccessKey(const std::string& secret) {
++  delegate_->SetSecretAccessKey(
++      secret, base::BindOnce(&S3SettingsSyncService::ReloadConfig,
++                             weak_ptr_factory_.GetWeakPtr()));
++}
++
++S3SettingsSyncService::State S3SettingsSyncService::GetState() const {
++  if (!prefs_->GetBoolean(kEnabledPref)) {
++    return State::kOff;
++  }
++  if (blocked_by_chrome_sync_) {
++    return State::kBlockedByChromeSync;
++  }
++  if (extension_settings_syncer_ || reading_secret_access_key_) {
++    return State::kActive;
++  }
++  return State::kIncomplete;
++}
++
++base::Time S3SettingsSyncService::GetLastSuccessTime() const {
++  return extension_settings_syncer_
++             ? extension_settings_syncer_->last_success_time()
++             : base::Time();
++}
++
++std::string S3SettingsSyncService::GetLastError() const {
++  return extension_settings_syncer_ ? extension_settings_syncer_->last_error()
++                                    : std::string();
++}
++
++void S3SettingsSyncService::AddObserver(Observer* observer) {
++  observers_.AddObserver(observer);
++}
++
++void S3SettingsSyncService::RemoveObserver(Observer* observer) {
++  observers_.RemoveObserver(observer);
++}
++
++void S3SettingsSyncService::Shutdown() {
++  config_weak_ptr_factory_.InvalidateWeakPtrs();
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  sync_service_observation_.Reset();
++  sync_service_ = nullptr;
++  poll_timer_.Stop();
++  extension_settings_syncer_.reset();
++  client_.reset();
++  delegate_.reset();
++}
++
++void S3SettingsSyncService::OnStateChanged(syncer::SyncService* sync_service) {
++  if (IsBlockedByChromeSync() != blocked_by_chrome_sync_) {
++    ReloadConfig();
++  }
++}
++
++void S3SettingsSyncService::OnSyncShutdown(syncer::SyncService* sync_service) {
++  sync_service_observation_.Reset();
++  sync_service_ = nullptr;
++}
++
++void S3SettingsSyncService::ReloadConfig() {
++  config_weak_ptr_factory_.InvalidateWeakPtrs();
++  poll_timer_.Stop();
++  extension_settings_syncer_.reset();
++  client_.reset();
++  reading_secret_access_key_ = false;
++
++  blocked_by_chrome_sync_ = IsBlockedByChromeSync();
++  if (prefs_->GetBoolean(kEnabledPref) && !blocked_by_chrome_sync_) {
++    reading_secret_access_key_ = true;
++    delegate_->GetSecretAccessKey(
++        base::BindOnce(&S3SettingsSyncService::OnSecretAccessKeyRead,
++                       config_weak_ptr_factory_.GetWeakPtr()));
++  }
++  NotifyStateChanged();
++}
++
++void S3SettingsSyncService::OnSecretAccessKeyRead(std::string secret) {
++  reading_secret_access_key_ = false;
++  std::optional<Config> config = ReadConfig(std::move(secret));
++  if (!config) {
++    NotifyStateChanged();
++    return;
++  }
++  client_ = std::make_unique<s3_sync::S3Client>(
++      config->s3,
++      context_->GetDefaultStoragePartition()
++          ->GetURLLoaderFactoryForBrowserProcess(),
++      base::DefaultClock::GetInstance());
++  extension_settings_syncer_ = std::make_unique<S3SettingsSyncer>(
++      context_, syncer::EXTENSION_SETTINGS, client_.get(),
++      base::StrCat({config->prefix, "/", kExtensionSettingsObject}),
++      GetDeviceId(), base::DefaultClock::GetInstance(),
++      base::BindRepeating(&S3SettingsSyncService::NotifyStateChanged,
++                          config_weak_ptr_factory_.GetWeakPtr()));
++  NotifyStateChanged();
++  OnActivityChanged();
++}
++
++std::optional<S3SettingsSyncService::Config> S3SettingsSyncService::ReadConfig(
++    std::string secret) const {
++  Config config;
++  config.s3.endpoint = GURL(prefs_->GetString(kEndpointPref));
++  config.s3.region = prefs_->GetString(kRegionPref);
++  config.s3.bucket = prefs_->GetString(kBucketPref);
++  config.s3.access_key_id = prefs_->GetString(kAccessKeyIdPref);
++  config.s3.secret_access_key = std::move(secret);
++  base::TrimString(prefs_->GetString(kPrefixPref), "/", &config.prefix);
++  if (!config.s3.IsValid() || config.prefix.empty()) {
++    return std::nullopt;
++  }
++  return config;
++}
++
++bool S3SettingsSyncService::IsBlockedByChromeSync() const {
++  return sync_service_ &&
++         sync_service_->GetTransportState() !=
++             syncer::SyncService::TransportState::DISABLED &&
++         sync_service_->GetUserSettings()->GetSelectedTypes().Has(
++             syncer::UserSelectableType::kExtensions);
++}
++
++std::string S3SettingsSyncService::GetDeviceId() {
++  std::string device_id = prefs_->GetString(kDeviceIdPref);
++  if (device_id.empty()) {
++    device_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
++    prefs_->SetString(kDeviceIdPref, device_id);
++  }
++  return device_id;
++}
++
++void S3SettingsSyncService::OnActivityChanged() {
++  if (!extension_settings_syncer_) {
++    return;
++  }
++  if (delegate_->IsBrowserActive()) {
++    if (!poll_timer_.IsRunning()) {
++      SyncNow();
++      poll_timer_.Start(FROM_HERE, kPollInterval, this,
++                        &S3SettingsSyncService::SyncNow);
++    }
++    return;
++  }
++  poll_timer_.Stop();
++  if (extension_settings_syncer_->HasPendingChanges()) {
++    SyncNow();
++  }
++}
++
++void S3SettingsSyncService::SyncNow() {
++  extension_settings_syncer_->SyncNow();
++}
++
++void S3SettingsSyncService::NotifyStateChanged() {
++  for (Observer& observer : observers_) {
++    observer.OnS3SyncStateChanged();
++  }
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_service.h b/chrome/browser/extensions/api/storage/s3_settings_sync_service.h
+new file mode 100644
+index 0000000000..23fa75baf9
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_service.h
+@@ -0,0 +1,193 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_H_
++#define CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/functional/callback_forward.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/observer_list.h"
++#include "base/observer_list_types.h"
++#include "base/scoped_observation.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "components/s3_sync/s3_config.h"
++#include "components/sync/service/sync_service.h"
++#include "components/sync/service/sync_service_observer.h"
++
++class PrefService;
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace s3_sync {
++class S3Client;
++}  // namespace s3_sync
++
++namespace user_prefs {
++class PrefRegistrySyncable;
++}  // namespace user_prefs
++
++namespace extensions {
++
++class S3SettingsSyncer;
++
++// Synchronizes chrome.storage.sync with an S3-compatible bucket while the
++// browser is in use: when it becomes active, periodically while it stays
++// active, shortly after local changes, and once more when it becomes inactive
++// with unsent changes. "Active" means the app is in the foreground on Android
++// and a browser window of the profile has focus on desktop.
++//
++// The bucket location and access key id are profile prefs. The secret access
++// key is kept by the platform delegate, encrypted with an OS-provided key.
++// Syncing stays off while Chrome Sync syncs extension settings, since both
++// would drive the same storage.
++class S3SettingsSyncService : public KeyedService,
++                              public syncer::SyncServiceObserver {
++ public:
++  // Platform integration, see s3_settings_sync_delegate.h.
++  class Delegate {
++   public:
++    virtual ~Delegate() = default;
++
++    // Starts observing the browser; `on_activity_changed` runs whenever
++    // IsBrowserActive() may have changed.
++    virtual void Start(base::RepeatingClosure on_activity_changed) = 0;
++    virtual bool IsBrowserActive() const = 0;
++
++    // Calls back with the stored secret access key, or an empty string if
++    // there is none or it cannot be decrypted.
++    virtual void GetSecretAccessKey(
++        base::OnceCallback<void(std::string)> callback) = 0;
++    // Replaces the stored secret access key. `done` runs once it is stored.
++    virtual void SetSecretAccessKey(const std::string& secret,
++                                    base::OnceClosure done) = 0;
++    virtual bool HasSecretAccessKey() const = 0;
++  };
++
++  // User-editable configuration, stored in profile prefs.
++  struct Settings {
++    bool enabled = false;
++    std::string endpoint;
++    std::string region;
++    std::string bucket;
++    // Object key prefix inside the bucket.
++    std::string prefix;
++    std::string access_key_id;
++  };
++
++  enum class State {
++    // Disabled in settings.
++    kOff,
++    // Enabled, but the configuration is incomplete or invalid.
++    kIncomplete,
++    // Enabled, but Chrome Sync syncs extension settings.
++    kBlockedByChromeSync,
++    // Syncing; see GetLastSuccessTime() and GetLastError().
++    kActive,
++  };
++
++  class Observer : public base::CheckedObserver {
++   public:
++    // Called when GetState(), GetLastSuccessTime() or GetLastError() may have
++    // changed. Must not reconfigure the service synchronously.
++    virtual void OnS3SyncStateChanged() = 0;
++  };
++
++  // Profile prefs.
++  static constexpr char kEnabledPref[] = "extensions.s3_sync.enabled";
++  static constexpr char kEndpointPref[] = "extensions.s3_sync.endpoint";
++  static constexpr char kRegionPref[] = "extensions.s3_sync.region";
++  static constexpr char kBucketPref[] = "extensions.s3_sync.bucket";
++  static constexpr char kPrefixPref[] = "extensions.s3_sync.prefix";
++  static constexpr char kAccessKeyIdPref[] = "extensions.s3_sync.access_key_id";
++  // Random id of this device, generated on first use.
++  static constexpr char kDeviceIdPref[] = "extensions.s3_sync.device_id";
++
++  static constexpr char kDefaultRegion[] = "us-east-1";
++  static constexpr char kDefaultPrefix[] = "chromium-sync";
++
++  static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
++
++  // `sync_service` may be null if Chrome Sync is disabled.
++  S3SettingsSyncService(content::BrowserContext* context,
++                        PrefService* prefs,
++                        syncer::SyncService* sync_service,
++                        std::unique_ptr<Delegate> delegate);
++  S3SettingsSyncService(const S3SettingsSyncService&) = delete;
++  S3SettingsSyncService& operator=(const S3SettingsSyncService&) = delete;
++  ~S3SettingsSyncService() override;
++
++  Settings GetSettings() const;
++  // Stores `settings` and restarts syncing with them.
++  void SetSettings(const Settings& settings);
++
++  bool HasSecretAccessKey() const;
++  // Stores `secret` and restarts syncing with it.
++  void SetSecretAccessKey(const std::string& secret);
++
++  State GetState() const;
++  // Time of the last successful sync cycle; null if none since the
++  // configuration was loaded.
++  base::Time GetLastSuccessTime() const;
++  // Error of the last sync cycle, or empty. Not localized.
++  std::string GetLastError() const;
++
++  void AddObserver(Observer* observer);
++  void RemoveObserver(Observer* observer);
++
++  // KeyedService:
++  void Shutdown() override;
++
++  // syncer::SyncServiceObserver:
++  void OnStateChanged(syncer::SyncService* sync_service) override;
++  void OnSyncShutdown(syncer::SyncService* sync_service) override;
++
++ private:
++  struct Config {
++    s3_sync::S3Config s3;
++    // Object key prefix, without leading or trailing slash.
++    std::string prefix;
++  };
++
++  // Stops syncing and starts again with the current configuration.
++  void ReloadConfig();
++  void OnSecretAccessKeyRead(std::string secret);
++  std::optional<Config> ReadConfig(std::string secret) const;
++  bool IsBlockedByChromeSync() const;
++  std::string GetDeviceId();
++  void OnActivityChanged();
++  void SyncNow();
++  void NotifyStateChanged();
++
++  const raw_ptr<content::BrowserContext> context_;
++  const raw_ptr<PrefService> prefs_;
++  raw_ptr<syncer::SyncService> sync_service_;
++  std::unique_ptr<Delegate> delegate_;
++
++  bool blocked_by_chrome_sync_ = false;
++  bool reading_secret_access_key_ = false;
++  std::unique_ptr<s3_sync::S3Client> client_;
++  std::unique_ptr<S3SettingsSyncer> extension_settings_syncer_;
++  base::RepeatingTimer poll_timer_;
++
++  base::ScopedObservation<syncer::SyncService, syncer::SyncServiceObserver>
++      sync_service_observation_{this};
++  base::ObserverList<Observer> observers_;
++
++  // Invalidated when the configuration is reloaded.
++  base::WeakPtrFactory<S3SettingsSyncService> config_weak_ptr_factory_{this};
++  base::WeakPtrFactory<S3SettingsSyncService> weak_ptr_factory_{this};
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_H_
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.cc b/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.cc
+new file mode 100644
+index 0000000000..9fc4aa4b63
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.cc
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h"
++
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_delegate.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sync/sync_service_factory.h"
++#include "extensions/browser/api/storage/storage_frontend.h"
++
++namespace extensions {
++
++// static
++S3SettingsSyncServiceFactory* S3SettingsSyncServiceFactory::GetInstance() {
++  static base::NoDestructor<S3SettingsSyncServiceFactory> instance;
++  return instance.get();
++}
++
++// static
++S3SettingsSyncService* S3SettingsSyncServiceFactory::GetForBrowserContext(
++    content::BrowserContext* context) {
++  return static_cast<S3SettingsSyncService*>(
++      GetInstance()->GetServiceForBrowserContext(context, /*create=*/true));
++}
++
++S3SettingsSyncServiceFactory::S3SettingsSyncServiceFactory()
++    : ProfileKeyedServiceFactory("S3SettingsSyncService",
++                                 ProfileSelections::BuildForRegularProfile()) {
++  DependsOn(StorageFrontend::GetFactoryInstance());
++  DependsOn(SyncServiceFactory::GetInstance());
++}
++
++S3SettingsSyncServiceFactory::~S3SettingsSyncServiceFactory() = default;
++
++std::unique_ptr<KeyedService>
++S3SettingsSyncServiceFactory::BuildServiceInstanceForBrowserContext(
++    content::BrowserContext* context) const {
++  Profile* profile = Profile::FromBrowserContext(context);
++  return std::make_unique<S3SettingsSyncService>(
++      context, profile->GetPrefs(), SyncServiceFactory::GetForProfile(profile),
++      CreateS3SettingsSyncDelegate(profile));
++}
++
++void S3SettingsSyncServiceFactory::RegisterProfilePrefs(
++    user_prefs::PrefRegistrySyncable* registry) {
++  S3SettingsSyncService::RegisterProfilePrefs(registry);
++  RegisterS3SettingsSyncDelegatePrefs(registry);
++}
++
++bool S3SettingsSyncServiceFactory::ServiceIsCreatedWithBrowserContext() const {
++  return true;
++}
++
++bool S3SettingsSyncServiceFactory::ServiceIsNULLWhileTesting() const {
++  return true;
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h b/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h
+new file mode 100644
+index 0000000000..b4015c0065
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_FACTORY_H_
++#define CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_FACTORY_H_
++
++#include "base/no_destructor.h"
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++
++namespace extensions {
++
++class S3SettingsSyncService;
++
++// Creates the S3SettingsSyncService of regular profiles.
++class S3SettingsSyncServiceFactory : public ProfileKeyedServiceFactory {
++ public:
++  static S3SettingsSyncServiceFactory* GetInstance();
++  static S3SettingsSyncService* GetForBrowserContext(
++      content::BrowserContext* context);
++
++  S3SettingsSyncServiceFactory(const S3SettingsSyncServiceFactory&) = delete;
++  S3SettingsSyncServiceFactory& operator=(const S3SettingsSyncServiceFactory&) =
++      delete;
++
++ private:
++  friend base::NoDestructor<S3SettingsSyncServiceFactory>;
++
++  S3SettingsSyncServiceFactory();
++  ~S3SettingsSyncServiceFactory() override;
++
++  // BrowserContextKeyedServiceFactory:
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override;
++  void RegisterProfilePrefs(
++      user_prefs::PrefRegistrySyncable* registry) override;
++  bool ServiceIsCreatedWithBrowserContext() const override;
++  bool ServiceIsNULLWhileTesting() const override;
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNC_SERVICE_FACTORY_H_
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_syncer.cc b/chrome/browser/extensions/api/storage/s3_settings_syncer.cc
+new file mode 100644
+index 0000000000..39fc496ac4
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_syncer.cc
+@@ -0,0 +1,390 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/api/storage/s3_settings_syncer.h"
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++
++#include "base/containers/map_util.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/bind_post_task.h"
++#include "base/time/clock.h"
++#include "base/time/time.h"
++#include "chrome/browser/extensions/api/storage/setting_sync_data.h"
++#include "chrome/browser/extensions/api/storage/settings_sync_util.h"
++#include "components/sync/model/model_error.h"
++#include "components/sync/model/sync_change_processor.h"
++#include "components/sync/model/sync_data.h"
++#include "components/sync/model/syncable_service.h"
++#include "extensions/browser/api/storage/backend_task_runner.h"
++#include "net/base/net_errors.h"
++#include "net/http/http_status_code.h"
++
++namespace extensions {
++
++namespace {
++
++// Local changes are batched for this long before they are written.
++constexpr base::TimeDelta kLocalChangeDelay = base::Seconds(2);
++
++// Deletions are remembered this long, so that devices that were offline in
++// the meantime still learn about them.
++constexpr base::TimeDelta kTombstoneLifetime = base::Days(30);
++
++// Consecutive failed compare-and-swap writes before giving up until the next
++// sync cycle.
++constexpr int kMaxPreconditionFailures = 5;
++
++constexpr char kContentType[] = "application/json";
++
++// Forwards local changes from the storage backend to the syncer.
++class ForwardingChangeProcessor : public syncer::SyncChangeProcessor {
++ public:
++  explicit ForwardingChangeProcessor(
++      base::RepeatingCallback<void(syncer::SyncChangeList)> callback)
++      : callback_(std::move(callback)) {}
++
++  std::optional<syncer::ModelError> ProcessSyncChanges(
++      const base::Location& from_here,
++      const syncer::SyncChangeList& change_list) override {
++    callback_.Run(change_list);
++    return std::nullopt;
++  }
++
++ private:
++  base::RepeatingCallback<void(syncer::SyncChangeList)> callback_;
++};
++
++}  // namespace
++
++// Owns the connection to the storage backend's SyncableService. Lives on the
++// extension storage backend sequence.
++class S3SettingsSyncer::Backend {
++ public:
++  using ServiceProvider =
++      base::OnceCallback<base::WeakPtr<syncer::SyncableService>()>;
++
++  Backend(
++      syncer::DataType type,
++      ServiceProvider service_provider,
++      base::RepeatingCallback<void(syncer::SyncChangeList)> on_local_changes)
++      : type_(type),
++        service_provider_(std::move(service_provider)),
++        on_local_changes_(std::move(on_local_changes)) {}
++  Backend(const Backend&) = delete;
++  Backend& operator=(const Backend&) = delete;
++
++  ~Backend() {
++    if (service_ && started_) {
++      service_->StopSyncing(type_);
++    }
++  }
++
++  void Start(syncer::SyncDataList initial_data) {
++    service_ = std::move(service_provider_).Run();
++    if (!service_) {
++      return;
++    }
++    service_->WaitUntilReadyToSync(base::BindOnce(
++        &Backend::MergeAndStartSyncing, weak_ptr_factory_.GetWeakPtr(),
++        std::move(initial_data)));
++  }
++
++  void ApplyRemoteChanges(syncer::SyncChangeList changes) {
++    if (!service_ || !started_) {
++      return;
++    }
++    std::optional<syncer::ModelError> error =
++        service_->ProcessSyncChanges(FROM_HERE, changes);
++    if (error) {
++      LOG(ERROR) << "Applying synced settings failed: " << error->ToString();
++    }
++  }
++
++ private:
++  void MergeAndStartSyncing(syncer::SyncDataList initial_data) {
++    if (!service_) {
++      return;
++    }
++    std::optional<syncer::ModelError> error =
++        service_->MergeDataAndStartSyncing(
++            type_, initial_data,
++            std::make_unique<ForwardingChangeProcessor>(on_local_changes_));
++    if (error) {
++      LOG(ERROR) << "Starting settings sync failed: " << error->ToString();
++      return;
++    }
++    started_ = true;
++  }
++
++  const syncer::DataType type_;
++  ServiceProvider service_provider_;
++  const base::RepeatingCallback<void(syncer::SyncChangeList)> on_local_changes_;
++  base::WeakPtr<syncer::SyncableService> service_;
++  bool started_ = false;
++  base::WeakPtrFactory<Backend> weak_ptr_factory_{this};
++};
++
++S3SettingsSyncer::S3SettingsSyncer(content::BrowserContext* context,
++                                   syncer::DataType type,
++                                   s3_sync::S3Client* client,
++                                   std::string object_key,
++                                   std::string device_id,
++                                   const base::Clock* clock,
++                                   base::RepeatingClosure on_cycle_finished)
++    : type_(type),
++      client_(client),
++      object_key_(std::move(object_key)),
++      device_id_(std::move(device_id)),
++      clock_(clock),
++      on_cycle_finished_(std::move(on_cycle_finished)) {
++  backend_ = base::SequenceBound<Backend>(
++      GetBackendTaskRunner(), type_,
++      settings_sync_util::GetSyncableServiceProvider(context, type_),
++      base::BindPostTaskToCurrentDefault(base::BindRepeating(
++          &S3SettingsSyncer::OnLocalChanges, weak_ptr_factory_.GetWeakPtr())));
++}
++
++S3SettingsSyncer::~S3SettingsSyncer() = default;
++
++void S3SettingsSyncer::SyncNow() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  local_change_timer_.Stop();
++  if (cycle_running_) {
++    sync_again_ = true;
++    return;
++  }
++  StartCycle();
++}
++
++void S3SettingsSyncer::StartCycle() {
++  cycle_running_ = true;
++  client_->GetObject(object_key_, remote_ ? remote_etag_ : std::nullopt,
++                     base::BindOnce(&S3SettingsSyncer::OnGetResponse,
++                                    weak_ptr_factory_.GetWeakPtr()));
++}
++
++void S3SettingsSyncer::OnGetResponse(s3_sync::S3Client::Response response) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (response.net_error != net::OK) {
++    FinishCycle(base::StrCat(
++        {"Reading failed: ", net::ErrorToString(response.net_error)}));
++    return;
++  }
++
++  switch (response.http_status) {
++    case net::HTTP_OK: {
++      std::optional<S3SettingsDocument> document =
++          S3SettingsDocument::Parse(response.body);
++      if (!document) {
++        // Never overwrite a document this version cannot read.
++        FinishCycle("The synced document has an unsupported format.");
++        return;
++      }
++      remote_ = std::move(*document);
++      remote_etag_ = std::move(response.etag);
++      remote_exists_ = true;
++      break;
++    }
++    case net::HTTP_NOT_MODIFIED:
++      if (!remote_) {
++        FinishCycle("Unexpected HTTP status 304.");
++        return;
++      }
++      break;
++    case net::HTTP_NOT_FOUND:
++      remote_ = S3SettingsDocument();
++      remote_etag_.reset();
++      remote_exists_ = false;
++      break;
++    default:
++      FinishCycle(base::StrCat({"Reading failed: HTTP status ",
++                                base::NumberToString(response.http_status)}));
++      return;
++  }
++  Reconcile(*remote_);
++}
++
++void S3SettingsSyncer::Reconcile(const S3SettingsDocument& remote) {
++  max_timestamp_ms_ = std::max(max_timestamp_ms_, remote.GetMaxTimestamp());
++
++  // Items the local storage holds that are missing from the bucket (e.g.
++  // because the document was removed) are uploaded again.
++  for (const auto& [tag, entry] : applied_) {
++    if (!remote.entries().contains(tag) && !pending_.contains(tag)) {
++      S3SettingsEntry upload = entry;
++      upload.timestamp_ms = NextTimestamp();
++      upload.device_id = device_id_;
++      pending_.insert_or_assign(tag, std::move(upload));
++    }
++  }
++
++  S3SettingsDocument merged = remote;
++  // Local changes that are already stored, or superseded by a newer remote
++  // write, are no longer pending.
++  std::erase_if(pending_, [&merged](const auto& item) {
++    return !merged.Apply(item.second);
++  });
++  merged.DropTombstonesBefore(
++      (clock_->Now() - kTombstoneLifetime).InMillisecondsSinceUnixEpoch());
++
++  if (backend_started_) {
++    ApplyToLocalStorage(merged);
++  } else {
++    syncer::SyncDataList initial_data;
++    for (const auto& [tag, entry] : merged.entries()) {
++      if (entry.value) {
++        initial_data.push_back(settings_sync_util::CreateData(
++            entry.extension_id, entry.key, *entry.value, type_));
++        applied_.insert_or_assign(tag, entry);
++      }
++    }
++    backend_.AsyncCall(&Backend::Start).WithArgs(std::move(initial_data));
++    backend_started_ = true;
++  }
++
++  if (merged == remote) {
++    FinishCycle(std::string());
++    return;
++  }
++  if (remote_exists_ && !remote_etag_) {
++    FinishCycle("The server returned no ETag; cannot update safely.");
++    return;
++  }
++
++  std::string body = merged.Serialize();
++  const s3_sync::S3Client::WriteCondition condition =
++      remote_etag_ ? s3_sync::S3Client::WriteCondition::IfMatch(*remote_etag_)
++                   : s3_sync::S3Client::WriteCondition::IfAbsent();
++  S3SettingsDocument::EntryMap written_pending = pending_;
++  client_->PutObject(
++      object_key_, std::move(body), kContentType, condition,
++      base::BindOnce(&S3SettingsSyncer::OnPutResponse,
++                     weak_ptr_factory_.GetWeakPtr(), std::move(merged),
++                     std::move(written_pending)));
++}
++
++void S3SettingsSyncer::OnPutResponse(
++    S3SettingsDocument merged,
++    S3SettingsDocument::EntryMap written_pending,
++    s3_sync::S3Client::Response response) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (response.net_error == net::OK && response.http_status == net::HTTP_OK) {
++    precondition_failures_ = 0;
++    for (const auto& [tag, entry] : written_pending) {
++      const S3SettingsEntry* current = base::FindOrNull(pending_, tag);
++      if (current && *current == entry) {
++        pending_.erase(tag);
++      }
++    }
++    remote_exists_ = true;
++    remote_etag_ = std::move(response.etag);
++    if (remote_etag_) {
++      remote_ = std::move(merged);
++    } else {
++      // Without an ETag the next read must fetch the whole document.
++      remote_.reset();
++    }
++    FinishCycle(std::string());
++    return;
++  }
++
++  const bool conflict =
++      response.net_error == net::OK &&
++      (response.http_status == net::HTTP_PRECONDITION_FAILED ||
++       response.http_status == net::HTTP_CONFLICT);
++  if (conflict && ++precondition_failures_ <= kMaxPreconditionFailures) {
++    // Another device wrote first; read its version and merge again.
++    remote_.reset();
++    StartCycle();
++    return;
++  }
++
++  precondition_failures_ = 0;
++  FinishCycle(base::StrCat(
++      {"Writing failed: ",
++       response.net_error == net::OK
++           ? base::StrCat(
++                 {"HTTP status ", base::NumberToString(response.http_status)})
++           : net::ErrorToString(response.net_error)}));
++}
++
++void S3SettingsSyncer::FinishCycle(std::string error) {
++  if (error.empty()) {
++    last_success_time_ = clock_->Now();
++  } else {
++    LOG(WARNING) << object_key_ << ": " << error;
++  }
++  last_error_ = std::move(error);
++  cycle_running_ = false;
++  if (sync_again_) {
++    sync_again_ = false;
++    StartCycle();
++  }
++  on_cycle_finished_.Run();
++}
++
++void S3SettingsSyncer::ApplyToLocalStorage(const S3SettingsDocument& merged) {
++  syncer::SyncChangeList changes;
++  for (const auto& [tag, entry] : merged.entries()) {
++    const S3SettingsEntry* current = base::FindOrNull(applied_, tag);
++    if (entry.value) {
++      if (current && current->value == entry.value) {
++        continue;
++      }
++      changes.push_back(
++          current ? settings_sync_util::CreateUpdate(
++                        entry.extension_id, entry.key, *entry.value, type_)
++                  : settings_sync_util::CreateAdd(entry.extension_id, entry.key,
++                                                  *entry.value, type_));
++      applied_.insert_or_assign(tag, entry);
++    } else if (current) {
++      changes.push_back(settings_sync_util::CreateDelete(entry.extension_id,
++                                                         entry.key, type_));
++      applied_.erase(tag);
++    }
++  }
++  if (!changes.empty()) {
++    backend_.AsyncCall(&Backend::ApplyRemoteChanges)
++        .WithArgs(std::move(changes));
++  }
++}
++
++void S3SettingsSyncer::OnLocalChanges(syncer::SyncChangeList changes) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  for (const syncer::SyncChange& change : changes) {
++    SettingSyncData data(change);
++    std::optional<base::Value> value;
++    if (change.change_type() != syncer::SyncChange::ACTION_DELETE) {
++      value = data.ExtractValue();
++    }
++    S3SettingsEntry entry(data.extension_id(), data.key(), std::move(value),
++                          NextTimestamp(), device_id_);
++    std::string tag = entry.GetClientTag();
++    if (entry.value) {
++      applied_.insert_or_assign(tag, entry);
++    } else {
++      applied_.erase(tag);
++    }
++    pending_.insert_or_assign(std::move(tag), std::move(entry));
++  }
++  if (!local_change_timer_.IsRunning()) {
++    local_change_timer_.Start(
++        FROM_HERE, kLocalChangeDelay,
++        base::BindOnce(&S3SettingsSyncer::SyncNow, base::Unretained(this)));
++  }
++}
++
++int64_t S3SettingsSyncer::NextTimestamp() {
++  max_timestamp_ms_ = std::max(clock_->Now().InMillisecondsSinceUnixEpoch(),
++                               max_timestamp_ms_ + 1);
++  return max_timestamp_ms_;
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/s3_settings_syncer.h b/chrome/browser/extensions/api/storage/s3_settings_syncer.h
+new file mode 100644
+index 0000000000..77e4ef20eb
+--- /dev/null
++++ b/chrome/browser/extensions/api/storage/s3_settings_syncer.h
+@@ -0,0 +1,130 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNCER_H_
++#define CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNCER_H_
++
++#include <optional>
++#include <string>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/sequence_checker.h"
++#include "base/threading/sequence_bound.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_document.h"
++#include "components/s3_sync/s3_client.h"
++#include "components/sync/base/data_type.h"
++#include "components/sync/model/sync_change.h"
++
++namespace base {
++class Clock;
++}  // namespace base
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace extensions {
++
++// Synchronizes the chrome.storage.sync area of one data type
++// (EXTENSION_SETTINGS or APP_SETTINGS) with a single JSON document in an S3
++// bucket.
++//
++// Each sync cycle reads the document (conditionally on the last known ETag),
++// merges pending local changes into it with last-writer-wins semantics,
++// applies remote changes to the local storage, and writes the merged document
++// back with a compare-and-swap (`If-Match`, or `If-None-Match: *` when the
++// document does not exist yet). A failed precondition restarts the cycle.
++//
++// Lives on the UI thread. The local storage is driven through its
++// syncer::SyncableService on the extension storage backend sequence.
++class S3SettingsSyncer {
++ public:
++  // `client` and `clock` must outlive this object. `on_cycle_finished` runs
++  // after each sync cycle.
++  S3SettingsSyncer(content::BrowserContext* context,
++                   syncer::DataType type,
++                   s3_sync::S3Client* client,
++                   std::string object_key,
++                   std::string device_id,
++                   const base::Clock* clock,
++                   base::RepeatingClosure on_cycle_finished);
++  S3SettingsSyncer(const S3SettingsSyncer&) = delete;
++  S3SettingsSyncer& operator=(const S3SettingsSyncer&) = delete;
++  ~S3SettingsSyncer();
++
++  // Runs a sync cycle now, or right after the running one finishes.
++  void SyncNow();
++
++  bool HasPendingChanges() const { return !pending_.empty(); }
++
++  // Time the last sync cycle completed without error; null if none has.
++  base::Time last_success_time() const { return last_success_time_; }
++  // Description of the error that ended the last sync cycle; empty if it
++  // succeeded. Not localized.
++  const std::string& last_error() const { return last_error_; }
++
++ private:
++  class Backend;
++
++  void StartCycle();
++  void OnGetResponse(s3_sync::S3Client::Response response);
++  void Reconcile(const S3SettingsDocument& remote);
++  void OnPutResponse(S3SettingsDocument merged,
++                     S3SettingsDocument::EntryMap written_pending,
++                     s3_sync::S3Client::Response response);
++  // Ends the sync cycle; `error` is empty on success.
++  void FinishCycle(std::string error);
++
++  // Pushes the items of `merged` that differ from `applied_` to the local
++  // storage, and updates `applied_`.
++  void ApplyToLocalStorage(const S3SettingsDocument& merged);
++
++  // Receives changes made by extensions to the local storage.
++  void OnLocalChanges(syncer::SyncChangeList changes);
++
++  int64_t NextTimestamp();
++
++  const syncer::DataType type_;
++  const raw_ptr<s3_sync::S3Client> client_;
++  const std::string object_key_;
++  const std::string device_id_;
++  const raw_ptr<const base::Clock> clock_;
++  const base::RepeatingClosure on_cycle_finished_;
++
++  base::SequenceBound<Backend> backend_;
++  bool backend_started_ = false;
++
++  // Last document read from or written to the bucket, and its ETag. Used for
++  // conditional reads and writes.
++  std::optional<S3SettingsDocument> remote_;
++  std::optional<std::string> remote_etag_;
++  // Whether the document exists in the bucket, as of the last request.
++  bool remote_exists_ = false;
++
++  // Items the local storage holds, by client tag. Only `extension_id`, `key`
++  // and `value` are meaningful.
++  S3SettingsDocument::EntryMap applied_;
++
++  // Local changes not yet written to the bucket, by client tag.
++  S3SettingsDocument::EntryMap pending_;
++
++  int64_t max_timestamp_ms_ = 0;
++  bool cycle_running_ = false;
++  bool sync_again_ = false;
++  int precondition_failures_ = 0;
++  base::Time last_success_time_;
++  std::string last_error_;
++  base::OneShotTimer local_change_timer_;
++
++  SEQUENCE_CHECKER(sequence_checker_);
++  base::WeakPtrFactory<S3SettingsSyncer> weak_ptr_factory_{this};
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_API_STORAGE_S3_SETTINGS_SYNCER_H_
+-- 
+2.56.0
+

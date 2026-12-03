@@ -56,6 +56,10 @@
 %global build_headless 0
 %endif
 
+# enable|disable syncing chrome.storage.sync through a user-provided
+# S3-compatible bucket
+%global s3_sync 1
+
 # enable|disable system esbuild
 %global system_esbuild 1
 
@@ -502,6 +506,12 @@ Patch511: 0001-fips-disable-options.patch
 
 # Patches from ungoogle chromium, https://github.com/ungoogled-software/ungoogled-chromium
 Patch521: disable-ai.patch
+
+# Sync chrome.storage.sync through a user-provided S3-compatible bucket,
+# configured in chrome://settings/s3Sync
+Patch600: chromium-158-s3-sync-transport.patch
+Patch601: chromium-158-s3-sync-extension-settings.patch
+Patch602: chromium-158-s3-sync-settings-page.patch
 
 # Upstream patches
 
@@ -1202,6 +1212,12 @@ Qt6 UI for chromium.
 %patch -P500 -p1 -b .flatpak-initial-sandbox
 %patch -P501 -p1 -b .flatpak-sandbox-paths
 %patch -P502 -p1 -b .flatpak-widevine
+%endif
+
+%if %{s3_sync}
+%patch -P600 -p1 -b .s3-sync-transport
+%patch -P601 -p1 -b .s3-sync-extension-settings
+%patch -P602 -p1 -b .s3-sync-settings-page
 %endif
 
 # Upstream patches

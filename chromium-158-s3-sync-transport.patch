@@ -1,0 +1,1043 @@
+From 51f754c65a227e536e1a825f7e6c094d286eac2a Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Fri, 4 Dec 2026 01:19:20 +0800
+Subject: [PATCH 1/4] [s3-sync] components: add S3 transport
+
+Add //components/s3_sync, a minimal client for S3-compatible object
+stores used to sync browser data without a dedicated sync server:
+
+- S3Config: path-style endpoint, region, bucket and credentials.
+- ComputeSigV4Authorization(): AWS Signature Version 4 signing.
+- S3Client: GetObject() with If-None-Match, and PutObject() with
+  If-Match / If-None-Match: * so callers can compare-and-swap a single
+  document. Requests omit cookies and bypass the HTTP cache.
+
+The response body limit is SimpleURLLoader's
+kMaxBoundedStringDownloadSize; a larger limit hits a DCHECK in
+DownloadToString().
+
+Verified: unit tests (12) pass on an x86_64 Android emulator; signer
+test vectors cross-checked with botocore's S3SigV4Auth; conditional
+write semantics (412 / 304 / ETag on PUT) checked against SeaweedFS
+4.56. Builds for Android (arm64, x64) and Linux.
+---
+ components/BUILD.gn                         |   1 +
+ components/s3_sync/BUILD.gn                 |  44 +++++
+ components/s3_sync/DEPS                     |  11 ++
+ components/s3_sync/README.md                |  10 +
+ components/s3_sync/s3_client.cc             | 206 ++++++++++++++++++++
+ components/s3_sync/s3_client.h              | 117 +++++++++++
+ components/s3_sync/s3_client_unittest.cc    | 187 ++++++++++++++++++
+ components/s3_sync/s3_config.cc             |  48 +++++
+ components/s3_sync/s3_config.h              |  43 ++++
+ components/s3_sync/sigv4_signer.cc          |  93 +++++++++
+ components/s3_sync/sigv4_signer.h           |  52 +++++
+ components/s3_sync/sigv4_signer_unittest.cc | 103 ++++++++++
+ 12 files changed, 915 insertions(+)
+ create mode 100644 components/s3_sync/BUILD.gn
+ create mode 100644 components/s3_sync/DEPS
+ create mode 100644 components/s3_sync/README.md
+ create mode 100644 components/s3_sync/s3_client.cc
+ create mode 100644 components/s3_sync/s3_client.h
+ create mode 100644 components/s3_sync/s3_client_unittest.cc
+ create mode 100644 components/s3_sync/s3_config.cc
+ create mode 100644 components/s3_sync/s3_config.h
+ create mode 100644 components/s3_sync/sigv4_signer.cc
+ create mode 100644 components/s3_sync/sigv4_signer.h
+ create mode 100644 components/s3_sync/sigv4_signer_unittest.cc
+
+diff --git a/components/BUILD.gn b/components/BUILD.gn
+index f88c4c5eb0..4005d6814a 100644
+--- a/components/BUILD.gn
++++ b/components/BUILD.gn
+@@ -467,6 +467,7 @@ test("components_unittests") {
+       "//components/enterprise/data_protection:unit_tests",
+       "//components/enterprise/isolated_mode:unit_tests",
+       "//components/enterprise/obfuscation/core:unit_tests",
++      "//components/s3_sync:unit_tests",
+       "//components/send_tab_to_self:unit_tests",
+       "//components/sync_sessions:unit_tests",
+       "//components/update_client:unit_tests",
+diff --git a/components/s3_sync/BUILD.gn b/components/s3_sync/BUILD.gn
+new file mode 100644
+index 0000000000..9666567e31
+--- /dev/null
++++ b/components/s3_sync/BUILD.gn
+@@ -0,0 +1,44 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++static_library("s3_sync") {
++  sources = [
++    "s3_client.cc",
++    "s3_client.h",
++    "s3_config.cc",
++    "s3_config.h",
++    "sigv4_signer.cc",
++    "sigv4_signer.h",
++  ]
++
++  public_deps = [
++    "//base",
++    "//url",
++  ]
++
++  deps = [
++    "//crypto",
++    "//net",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++  ]
++}
++
++source_set("unit_tests") {
++  testonly = true
++  sources = [
++    "s3_client_unittest.cc",
++    "sigv4_signer_unittest.cc",
++  ]
++
++  deps = [
++    ":s3_sync",
++    "//base",
++    "//base/test:test_support",
++    "//net",
++    "//services/network:test_support",
++    "//services/network/public/cpp",
++    "//testing/gtest",
++  ]
++}
+diff --git a/components/s3_sync/DEPS b/components/s3_sync/DEPS
+new file mode 100644
+index 0000000000..c0a11bff20
+--- /dev/null
++++ b/components/s3_sync/DEPS
+@@ -0,0 +1,11 @@
++include_rules = [
++  "+crypto",
++  "+net",
++  "+services/network/public",
++]
++
++specific_include_rules = {
++  ".*_unittest\.cc": [
++    "+services/network/test",
++  ],
++}
+diff --git a/components/s3_sync/README.md b/components/s3_sync/README.md
+new file mode 100644
+index 0000000000..547922fba2
+--- /dev/null
++++ b/components/s3_sync/README.md
+@@ -0,0 +1,10 @@
++# S3 sync transport
++
++Minimal client for an S3-compatible object store, used to synchronize browser
++data without a dedicated sync server:
++
++* `S3Config`: endpoint (path-style addressing), region, bucket, credentials.
++* `ComputeSigV4Authorization()`: AWS Signature Version 4 request signing.
++* `S3Client`: `GetObject()` with `If-None-Match`, and conditional
++  `PutObject()` with `If-Match` / `If-None-Match: *`, which the callers use as
++  a compare-and-swap primitive on a single document.
+diff --git a/components/s3_sync/s3_client.cc b/components/s3_sync/s3_client.cc
+new file mode 100644
+index 0000000000..ab7d5c38c1
+--- /dev/null
++++ b/components/s3_sync/s3_client.cc
+@@ -0,0 +1,206 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/s3_sync/s3_client.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/time/clock.h"
++#include "components/s3_sync/sigv4_signer.h"
++#include "net/base/load_flags.h"
++#include "net/base/net_errors.h"
++#include "net/http/http_request_headers.h"
++#include "net/http/http_response_headers.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++
++namespace s3_sync {
++
++namespace {
++
++// Documents synced through S3 are small; this bounds memory use if the
++// bucket contains something unexpected. DownloadToString() accepts at most
++// kMaxBoundedStringDownloadSize.
++constexpr size_t kMaxResponseBodySize =
++    network::SimpleURLLoader::kMaxBoundedStringDownloadSize;
++
++constexpr char kAmzContentSha256[] = "x-amz-content-sha256";
++constexpr char kAmzDate[] = "x-amz-date";
++
++constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("s3_sync", R"(
++        semantics {
++          sender: "S3 Sync"
++          description:
++            "Reads and writes browser sync data (such as extension settings "
++            "stored with chrome.storage.sync) in an S3-compatible bucket "
++            "configured by the user, so that the data is shared between the "
++            "user's devices."
++          trigger:
++            "The browser comes to the foreground, periodically while it stays "
++            "in the foreground, and shortly after synced data changes "
++            "locally."
++          data:
++            "The synced data and the user's bucket credentials (as an AWS "
++            "Signature Version 4 request signature)."
++          destination: OTHER
++          destination_other: "An S3-compatible endpoint configured by the user."
++        }
++        policy {
++          cookies_allowed: NO
++          setting:
++            "Only active when the user has configured an S3 endpoint."
++          policy_exception_justification:
++            "Not implemented; the feature is off unless configured."
++        })");
++
++std::string HostHeaderValue(const GURL& url) {
++  return url.has_port() ? base::StrCat({url.host(), ":", url.port()})
++                        : std::string(url.host());
++}
++
++}  // namespace
++
++S3Client::Response::Response() : net_error(net::ERR_FAILED) {}
++S3Client::Response::Response(Response&&) = default;
++S3Client::Response& S3Client::Response::operator=(Response&&) = default;
++S3Client::Response::~Response() = default;
++
++// static
++S3Client::WriteCondition S3Client::WriteCondition::IfAbsent() {
++  return WriteCondition(std::nullopt);
++}
++
++// static
++S3Client::WriteCondition S3Client::WriteCondition::IfMatch(std::string etag) {
++  return WriteCondition(std::move(etag));
++}
++
++S3Client::WriteCondition::WriteCondition(std::optional<std::string> etag)
++    : etag(std::move(etag)) {}
++S3Client::WriteCondition::WriteCondition(const WriteCondition&) = default;
++S3Client::WriteCondition& S3Client::WriteCondition::operator=(
++    const WriteCondition&) = default;
++S3Client::WriteCondition::~WriteCondition() = default;
++
++S3Client::S3Client(
++    const S3Config& config,
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
++    const base::Clock* clock)
++    : config_(config),
++      url_loader_factory_(std::move(url_loader_factory)),
++      clock_(clock) {
++  DCHECK(config_.IsValid());
++}
++
++S3Client::~S3Client() = default;
++
++void S3Client::GetObject(std::string_view key,
++                         std::optional<std::string> if_none_match,
++                         ResponseCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::unique_ptr<network::ResourceRequest> request =
++      CreateSignedRequest(net::HttpRequestHeaders::kGetMethod, key, "");
++  if (if_none_match) {
++    request->headers.SetHeader(net::HttpRequestHeaders::kIfNoneMatch,
++                               *if_none_match);
++  }
++  Start(
++      network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation),
++      std::move(callback));
++}
++
++void S3Client::PutObject(std::string_view key,
++                         std::string body,
++                         std::string_view content_type,
++                         const WriteCondition& condition,
++                         ResponseCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::unique_ptr<network::ResourceRequest> request =
++      CreateSignedRequest(net::HttpRequestHeaders::kPutMethod, key, body);
++  if (condition.etag) {
++    request->headers.SetHeader(net::HttpRequestHeaders::kIfMatch,
++                               *condition.etag);
++  } else {
++    request->headers.SetHeader(net::HttpRequestHeaders::kIfNoneMatch, "*");
++  }
++  std::unique_ptr<network::SimpleURLLoader> loader =
++      network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
++  loader->AttachStringForUpload(std::move(body), content_type);
++  Start(std::move(loader), std::move(callback));
++}
++
++std::unique_ptr<network::ResourceRequest> S3Client::CreateSignedRequest(
++    std::string_view method,
++    std::string_view key,
++    std::string_view payload) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = config_.GetObjectUrl(key);
++  request->method = std::string(method);
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_DISABLE_CACHE;
++
++  SigV4Request signing_request;
++  signing_request.method = request->method;
++  signing_request.canonical_uri = request->url.path();
++  signing_request.payload_sha256_hex = Sha256Hex(payload);
++  signing_request.region = config_.region;
++  signing_request.service = "s3";
++  signing_request.time = clock_->Now();
++  signing_request.signed_headers = {
++      {"host", HostHeaderValue(request->url)},
++      {kAmzContentSha256, signing_request.payload_sha256_hex},
++      {kAmzDate, FormatAmzDate(signing_request.time)},
++  };
++
++  request->headers.SetHeader(kAmzContentSha256,
++                             signing_request.payload_sha256_hex);
++  request->headers.SetHeader(kAmzDate,
++                             signing_request.signed_headers[kAmzDate]);
++  request->headers.SetHeader(
++      net::HttpRequestHeaders::kAuthorization,
++      ComputeSigV4Authorization(signing_request, config_.access_key_id,
++                                config_.secret_access_key));
++  return request;
++}
++
++void S3Client::Start(std::unique_ptr<network::SimpleURLLoader> loader,
++                     ResponseCallback callback) {
++  loader->SetAllowHttpErrorResults(true);
++  network::SimpleURLLoader* raw_loader = loader.get();
++  auto it = loaders_.insert(loaders_.end(), std::move(loader));
++  raw_loader->DownloadToString(
++      url_loader_factory_.get(),
++      base::BindOnce(&S3Client::OnResponse, weak_ptr_factory_.GetWeakPtr(), it,
++                     std::move(callback)),
++      kMaxResponseBodySize);
++}
++
++void S3Client::OnResponse(LoaderList::iterator loader_it,
++                          ResponseCallback callback,
++                          std::optional<std::string> body) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::unique_ptr<network::SimpleURLLoader> loader = std::move(*loader_it);
++  loaders_.erase(loader_it);
++
++  Response response;
++  response.net_error = loader->NetError();
++  const network::mojom::URLResponseHead* head = loader->ResponseInfo();
++  if (head && head->headers) {
++    response.http_status = head->headers->response_code();
++    response.etag = head->headers->GetNormalizedHeader("ETag");
++  }
++  if (body) {
++    response.body = std::move(*body);
++  }
++  std::move(callback).Run(std::move(response));
++}
++
++}  // namespace s3_sync
+diff --git a/components/s3_sync/s3_client.h b/components/s3_sync/s3_client.h
+new file mode 100644
+index 0000000000..c722e9d2ee
+--- /dev/null
++++ b/components/s3_sync/s3_client.h
+@@ -0,0 +1,117 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_S3_SYNC_S3_CLIENT_H_
++#define COMPONENTS_S3_SYNC_S3_CLIENT_H_
++
++#include <list>
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/sequence_checker.h"
++#include "components/s3_sync/s3_config.h"
++
++namespace base {
++class Clock;
++}  // namespace base
++
++namespace network {
++class SharedURLLoaderFactory;
++class SimpleURLLoader;
++struct ResourceRequest;
++}  // namespace network
++
++namespace s3_sync {
++
++// Issues signed requests against a single S3-compatible bucket. All methods
++// and callbacks run on the sequence the client was created on. Pending
++// requests are cancelled when the client is destroyed.
++class S3Client {
++ public:
++  struct Response {
++    Response();
++    Response(Response&&);
++    Response& operator=(Response&&);
++    ~Response();
++
++    // Network error; net::OK if a complete HTTP response, including HTTP
++    // error responses, was received.
++    int net_error;
++    // HTTP status code, or 0 if no response was received.
++    int http_status = 0;
++    std::optional<std::string> etag;
++    std::string body;
++  };
++  using ResponseCallback = base::OnceCallback<void(Response)>;
++
++  // Condition under which PutObject() replaces the object.
++  struct WriteCondition {
++    // Only write if the object does not exist (`If-None-Match: *`).
++    static WriteCondition IfAbsent();
++    // Only write if the object's current ETag is `etag` (`If-Match`).
++    static WriteCondition IfMatch(std::string etag);
++
++    WriteCondition(const WriteCondition&);
++    WriteCondition& operator=(const WriteCondition&);
++    ~WriteCondition();
++
++    // Unset means "object must not exist".
++    std::optional<std::string> etag;
++
++   private:
++    explicit WriteCondition(std::optional<std::string> etag);
++  };
++
++  S3Client(const S3Config& config,
++           scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
++           const base::Clock* clock);
++  S3Client(const S3Client&) = delete;
++  S3Client& operator=(const S3Client&) = delete;
++  ~S3Client();
++
++  // Fetches `key`. When `if_none_match` is set and still current, the
++  // response has status 304 and an empty body.
++  void GetObject(std::string_view key,
++                 std::optional<std::string> if_none_match,
++                 ResponseCallback callback);
++
++  // Writes `body` to `key` if `condition` holds; otherwise the response has
++  // status 412.
++  void PutObject(std::string_view key,
++                 std::string body,
++                 std::string_view content_type,
++                 const WriteCondition& condition,
++                 ResponseCallback callback);
++
++ private:
++  using LoaderList = std::list<std::unique_ptr<network::SimpleURLLoader>>;
++
++  std::unique_ptr<network::ResourceRequest> CreateSignedRequest(
++      std::string_view method,
++      std::string_view key,
++      std::string_view payload);
++  void Start(std::unique_ptr<network::SimpleURLLoader> loader,
++             ResponseCallback callback);
++  void OnResponse(LoaderList::iterator loader_it,
++                  ResponseCallback callback,
++                  std::optional<std::string> body);
++
++  const S3Config config_;
++  const scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
++  const raw_ptr<const base::Clock> clock_;
++  LoaderList loaders_;
++
++  SEQUENCE_CHECKER(sequence_checker_);
++  base::WeakPtrFactory<S3Client> weak_ptr_factory_{this};
++};
++
++}  // namespace s3_sync
++
++#endif  // COMPONENTS_S3_SYNC_S3_CLIENT_H_
+diff --git a/components/s3_sync/s3_client_unittest.cc b/components/s3_sync/s3_client_unittest.cc
+new file mode 100644
+index 0000000000..4c4f272410
+--- /dev/null
++++ b/components/s3_sync/s3_client_unittest.cc
+@@ -0,0 +1,187 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/s3_sync/s3_client.h"
++
++#include <optional>
++#include <string>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/test/simple_test_clock.h"
++#include "base/test/task_environment.h"
++#include "base/test/test_future.h"
++#include "base/time/time.h"
++#include "net/base/net_errors.h"
++#include "net/http/http_request_headers.h"
++#include "net/http/http_status_code.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/url_loader_completion_status.h"
++#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++#include "services/network/test/test_url_loader_factory.h"
++#include "services/network/test/test_utils.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace s3_sync {
++namespace {
++
++constexpr char kObjectUrl[] = "http://s3.example.com:8333/bucket/sync/doc.json";
++
++class S3ClientTest : public testing::Test {
++ protected:
++  S3ClientTest() {
++    S3Config config;
++    config.endpoint = GURL("http://s3.example.com:8333/");
++    config.bucket = "bucket";
++    config.access_key_id = "AKIAIOSFODNN7EXAMPLE";
++    config.secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
++
++    base::Time time;
++    EXPECT_TRUE(base::Time::FromUTCString("2026-12-03 15:53:01", &time));
++    clock_.SetNow(time);
++
++    test_url_loader_factory_.SetInterceptor(
++        base::BindRepeating(&S3ClientTest::OnRequest, base::Unretained(this)));
++    client_.emplace(config, test_url_loader_factory_.GetSafeWeakWrapper(),
++                    &clock_);
++  }
++
++  void AddResponse(net::HttpStatusCode status,
++                   std::optional<std::string> etag,
++                   std::string body) {
++    auto head = network::CreateURLResponseHead(status);
++    if (etag) {
++      head->headers->AddHeader("ETag", *etag);
++    }
++    test_url_loader_factory_.AddResponse(
++        GURL(kObjectUrl), std::move(head), std::move(body),
++        network::URLLoaderCompletionStatus(net::OK));
++  }
++
++  void AddNetworkError(net::Error error) {
++    test_url_loader_factory_.AddResponse(
++        GURL(kObjectUrl), network::mojom::URLResponseHead::New(), "",
++        network::URLLoaderCompletionStatus(error));
++  }
++
++  const network::ResourceRequest& last_request() const {
++    return *last_request_;
++  }
++
++  S3Client& client() { return *client_; }
++
++ private:
++  void OnRequest(const network::ResourceRequest& request) {
++    last_request_ = request;
++  }
++
++  base::test::TaskEnvironment task_environment_;
++  base::SimpleTestClock clock_;
++  network::TestURLLoaderFactory test_url_loader_factory_;
++  std::optional<network::ResourceRequest> last_request_;
++  std::optional<S3Client> client_;
++};
++
++TEST_F(S3ClientTest, GetObjectSignsRequestAndReturnsBody) {
++  AddResponse(net::HTTP_OK, "\"etag-1\"", "content");
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().GetObject("sync/doc.json", std::nullopt, future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(net::OK, response.net_error);
++  EXPECT_EQ(200, response.http_status);
++  EXPECT_EQ("\"etag-1\"", response.etag);
++  EXPECT_EQ("content", response.body);
++
++  const network::ResourceRequest& request = last_request();
++  EXPECT_EQ(GURL(kObjectUrl), request.url);
++  EXPECT_EQ("GET", request.method);
++  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
++  EXPECT_EQ("20261203T155301Z", request.headers.GetHeader("x-amz-date"));
++  EXPECT_FALSE(
++      request.headers.HasHeader(net::HttpRequestHeaders::kIfNoneMatch));
++  EXPECT_EQ(
++      "AWS4-HMAC-SHA256 "
++      "Credential=AKIAIOSFODNN7EXAMPLE/20261203/us-east-1/s3/aws4_request, "
++      "SignedHeaders=host;x-amz-content-sha256;x-amz-date, "
++      "Signature="
++      "9f182a2f502d5b93f2d96aeac2ebaf2f781aa7fbb7624a422d6b89a5c774b909",
++      request.headers.GetHeader(net::HttpRequestHeaders::kAuthorization));
++}
++
++TEST_F(S3ClientTest, GetObjectNotModified) {
++  AddResponse(net::HTTP_NOT_MODIFIED, "\"etag-1\"", "");
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().GetObject("sync/doc.json", "\"etag-1\"", future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(net::OK, response.net_error);
++  EXPECT_EQ(304, response.http_status);
++  EXPECT_EQ("\"etag-1\"", last_request().headers.GetHeader(
++                              net::HttpRequestHeaders::kIfNoneMatch));
++}
++
++TEST_F(S3ClientTest, GetObjectNotFound) {
++  AddResponse(net::HTTP_NOT_FOUND, std::nullopt, "<Error/>");
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().GetObject("sync/doc.json", std::nullopt, future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(net::OK, response.net_error);
++  EXPECT_EQ(404, response.http_status);
++  EXPECT_FALSE(response.etag);
++}
++
++TEST_F(S3ClientTest, PutObjectIfAbsent) {
++  AddResponse(net::HTTP_OK, "\"etag-2\"", "");
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().PutObject("sync/doc.json", R"({"a":1})", "application/json",
++                     S3Client::WriteCondition::IfAbsent(),
++                     future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(200, response.http_status);
++  EXPECT_EQ("\"etag-2\"", response.etag);
++
++  const network::ResourceRequest& request = last_request();
++  EXPECT_EQ("PUT", request.method);
++  EXPECT_EQ("*",
++            request.headers.GetHeader(net::HttpRequestHeaders::kIfNoneMatch));
++  EXPECT_FALSE(request.headers.HasHeader(net::HttpRequestHeaders::kIfMatch));
++  EXPECT_EQ("015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
++            request.headers.GetHeader("x-amz-content-sha256"));
++}
++
++TEST_F(S3ClientTest, PutObjectIfMatchPreconditionFailed) {
++  AddResponse(net::HTTP_PRECONDITION_FAILED, std::nullopt, "<Error/>");
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().PutObject("sync/doc.json", "{}", "application/json",
++                     S3Client::WriteCondition::IfMatch("\"etag-1\""),
++                     future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(net::OK, response.net_error);
++  EXPECT_EQ(412, response.http_status);
++  EXPECT_EQ("\"etag-1\"", last_request().headers.GetHeader(
++                              net::HttpRequestHeaders::kIfMatch));
++}
++
++TEST_F(S3ClientTest, NetworkError) {
++  AddNetworkError(net::ERR_CONNECTION_REFUSED);
++
++  base::test::TestFuture<S3Client::Response> future;
++  client().GetObject("sync/doc.json", std::nullopt, future.GetCallback());
++  S3Client::Response response = future.Take();
++
++  EXPECT_EQ(net::ERR_CONNECTION_REFUSED, response.net_error);
++  EXPECT_EQ(0, response.http_status);
++}
++
++}  // namespace
++}  // namespace s3_sync
+diff --git a/components/s3_sync/s3_config.cc b/components/s3_sync/s3_config.cc
+new file mode 100644
+index 0000000000..87a4d5d98f
+--- /dev/null
++++ b/components/s3_sync/s3_config.cc
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/s3_sync/s3_config.h"
++
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
++
++namespace s3_sync {
++
++S3Config::S3Config() = default;
++S3Config::S3Config(const S3Config&) = default;
++S3Config& S3Config::operator=(const S3Config&) = default;
++S3Config::~S3Config() = default;
++
++bool S3Config::IsValid() const {
++  return endpoint.is_valid() && endpoint.SchemeIsHTTPOrHTTPS() &&
++         endpoint.path() == "/" && !endpoint.has_query() &&
++         !endpoint.has_ref() && !endpoint.has_username() && !region.empty() &&
++         !bucket.empty() && !access_key_id.empty() &&
++         !secret_access_key.empty();
++}
++
++GURL S3Config::GetObjectUrl(std::string_view key) const {
++  GURL::Replacements replacements;
++  const std::string path =
++      base::StrCat({"/", UriEncodePath(bucket), "/", UriEncodePath(key)});
++  replacements.SetPathStr(path);
++  return endpoint.ReplaceComponents(replacements);
++}
++
++std::string UriEncodePath(std::string_view input) {
++  std::string output;
++  output.reserve(input.size());
++  for (const char c : input) {
++    if (base::IsAsciiAlphaNumeric(c) || c == '-' || c == '_' || c == '.' ||
++        c == '~' || c == '/') {
++      output.push_back(c);
++    } else {
++      base::StringAppendF(&output, "%%%02X", static_cast<unsigned char>(c));
++    }
++  }
++  return output;
++}
++
++}  // namespace s3_sync
+diff --git a/components/s3_sync/s3_config.h b/components/s3_sync/s3_config.h
+new file mode 100644
+index 0000000000..25507e66f9
+--- /dev/null
++++ b/components/s3_sync/s3_config.h
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_S3_SYNC_S3_CONFIG_H_
++#define COMPONENTS_S3_SYNC_S3_CONFIG_H_
++
++#include <string>
++#include <string_view>
++
++#include "url/gurl.h"
++
++namespace s3_sync {
++
++// Location of, and credentials for, an S3-compatible bucket. Objects are
++// addressed path-style: `<endpoint>/<bucket>/<key>`.
++struct S3Config {
++  S3Config();
++  S3Config(const S3Config&);
++  S3Config& operator=(const S3Config&);
++  ~S3Config();
++
++  // Returns true if every field is set and `endpoint` is an HTTP(S) origin
++  // without a path, query or fragment.
++  bool IsValid() const;
++
++  // Returns the URL of the object `key` in `bucket`.
++  GURL GetObjectUrl(std::string_view key) const;
++
++  GURL endpoint;
++  std::string region = "us-east-1";
++  std::string bucket;
++  std::string access_key_id;
++  std::string secret_access_key;
++};
++
++// Percent-encodes `input` as required by S3 for object paths: every byte
++// except the unreserved characters `A-Za-z0-9-._~` and `/` is encoded.
++std::string UriEncodePath(std::string_view input);
++
++}  // namespace s3_sync
++
++#endif  // COMPONENTS_S3_SYNC_S3_CONFIG_H_
+diff --git a/components/s3_sync/sigv4_signer.cc b/components/s3_sync/sigv4_signer.cc
+new file mode 100644
+index 0000000000..f8552d14ed
+--- /dev/null
++++ b/components/s3_sync/sigv4_signer.cc
+@@ -0,0 +1,93 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/s3_sync/sigv4_signer.h"
++
++#include <array>
++#include <cstdint>
++#include <vector>
++
++#include "base/check.h"
++#include "base/containers/span.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
++#include "crypto/hash.h"
++#include "crypto/hmac.h"
++
++namespace s3_sync {
++
++namespace {
++
++constexpr char kAlgorithm[] = "AWS4-HMAC-SHA256";
++constexpr char kTerminator[] = "aws4_request";
++
++std::array<uint8_t, crypto::hash::kSha256Size> HmacSha256(
++    base::span<const uint8_t> key,
++    std::string_view data) {
++  return crypto::hmac::SignSha256(key, base::as_byte_span(data));
++}
++
++}  // namespace
++
++SigV4Request::SigV4Request() = default;
++SigV4Request::SigV4Request(const SigV4Request&) = default;
++SigV4Request& SigV4Request::operator=(const SigV4Request&) = default;
++SigV4Request::~SigV4Request() = default;
++
++std::string FormatAmzDate(base::Time time) {
++  base::Time::Exploded exploded;
++  time.UTCExplode(&exploded);
++  return base::StringPrintf("%04d%02d%02dT%02d%02d%02dZ", exploded.year,
++                            exploded.month, exploded.day_of_month,
++                            exploded.hour, exploded.minute, exploded.second);
++}
++
++std::string Sha256Hex(std::string_view data) {
++  return base::HexEncodeLower(crypto::hash::Sha256(data));
++}
++
++std::string ComputeSigV4Authorization(const SigV4Request& request,
++                                      std::string_view access_key_id,
++                                      std::string_view secret_access_key) {
++  DCHECK(request.signed_headers.contains("host"));
++  DCHECK(request.signed_headers.contains("x-amz-date"));
++
++  const std::string amz_date = FormatAmzDate(request.time);
++  const std::string date_stamp = amz_date.substr(0, 8);
++
++  std::string canonical_headers;
++  std::vector<std::string_view> header_names;
++  for (const auto& [name, value] : request.signed_headers) {
++    DCHECK_EQ(name, base::ToLowerASCII(name));
++    base::StrAppend(&canonical_headers, {name, ":", value, "\n"});
++    header_names.push_back(name);
++  }
++  const std::string signed_header_list = base::JoinString(header_names, ";");
++
++  const std::string canonical_request = base::JoinString(
++      {request.method, request.canonical_uri, request.canonical_query,
++       canonical_headers, signed_header_list, request.payload_sha256_hex},
++      "\n");
++
++  const std::string scope = base::JoinString(
++      {date_stamp, request.region, request.service, kTerminator}, "/");
++  const std::string string_to_sign = base::JoinString(
++      {kAlgorithm, amz_date, scope, Sha256Hex(canonical_request)}, "\n");
++
++  const std::string secret = base::StrCat({"AWS4", secret_access_key});
++  const auto date_key = HmacSha256(base::as_byte_span(secret), date_stamp);
++  const auto region_key = HmacSha256(date_key, request.region);
++  const auto service_key = HmacSha256(region_key, request.service);
++  const auto signing_key = HmacSha256(service_key, kTerminator);
++  const std::string signature =
++      base::HexEncodeLower(HmacSha256(signing_key, string_to_sign));
++
++  return base::StrCat({kAlgorithm, " Credential=", access_key_id, "/", scope,
++                       ", SignedHeaders=", signed_header_list,
++                       ", Signature=", signature});
++}
++
++}  // namespace s3_sync
+diff --git a/components/s3_sync/sigv4_signer.h b/components/s3_sync/sigv4_signer.h
+new file mode 100644
+index 0000000000..d0d7679a94
+--- /dev/null
++++ b/components/s3_sync/sigv4_signer.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_S3_SYNC_SIGV4_SIGNER_H_
++#define COMPONENTS_S3_SYNC_SIGV4_SIGNER_H_
++
++#include <string>
++#include <string_view>
++
++#include "base/containers/flat_map.h"
++#include "base/time/time.h"
++
++namespace s3_sync {
++
++// Inputs of an AWS Signature Version 4 signature.
++struct SigV4Request {
++  SigV4Request();
++  SigV4Request(const SigV4Request&);
++  SigV4Request& operator=(const SigV4Request&);
++  ~SigV4Request();
++
++  std::string method;
++  // Already URI-encoded path, e.g. "/bucket/some%20key".
++  std::string canonical_uri;
++  // Already canonicalized query string (sorted, encoded); usually empty.
++  std::string canonical_query;
++  // Headers covered by the signature, keyed by lowercase name, with trimmed
++  // values. Must include "host" and "x-amz-date".
++  base::flat_map<std::string, std::string> signed_headers;
++  // Lowercase hex SHA-256 of the request body.
++  std::string payload_sha256_hex;
++  std::string region;
++  std::string service;
++  base::Time time;
++};
++
++// Formats `time` as the ISO 8601 basic format used by "x-amz-date", e.g.
++// "20150830T123600Z".
++std::string FormatAmzDate(base::Time time);
++
++// Returns the lowercase hex SHA-256 of `data`.
++std::string Sha256Hex(std::string_view data);
++
++// Returns the value of the "Authorization" header for `request`.
++std::string ComputeSigV4Authorization(const SigV4Request& request,
++                                      std::string_view access_key_id,
++                                      std::string_view secret_access_key);
++
++}  // namespace s3_sync
++
++#endif  // COMPONENTS_S3_SYNC_SIGV4_SIGNER_H_
+diff --git a/components/s3_sync/sigv4_signer_unittest.cc b/components/s3_sync/sigv4_signer_unittest.cc
+new file mode 100644
+index 0000000000..ddc0892eb6
+--- /dev/null
++++ b/components/s3_sync/sigv4_signer_unittest.cc
+@@ -0,0 +1,103 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/s3_sync/sigv4_signer.h"
++
++#include "base/time/time.h"
++#include "components/s3_sync/s3_config.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace s3_sync {
++namespace {
++
++// Expected values were generated with botocore's S3SigV4Auth.
++constexpr char kAccessKeyId[] = "AKIAIOSFODNN7EXAMPLE";
++constexpr char kSecretAccessKey[] = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
++constexpr char kEmptySha256[] =
++    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
++
++base::Time TestTime() {
++  base::Time time;
++  EXPECT_TRUE(base::Time::FromUTCString("2026-12-03 15:53:01", &time));
++  return time;
++}
++
++TEST(SigV4SignerTest, FormatAmzDate) {
++  EXPECT_EQ("20261203T155301Z", FormatAmzDate(TestTime()));
++}
++
++TEST(SigV4SignerTest, Sha256Hex) {
++  EXPECT_EQ(kEmptySha256, Sha256Hex(""));
++  EXPECT_EQ("015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
++            Sha256Hex(R"({"a":1})"));
++}
++
++TEST(SigV4SignerTest, GetWithPort) {
++  SigV4Request request;
++  request.method = "GET";
++  request.canonical_uri = "/bucket/dir/a%20b.json";
++  request.payload_sha256_hex = kEmptySha256;
++  request.region = "us-east-1";
++  request.service = "s3";
++  request.time = TestTime();
++  request.signed_headers = {
++      {"host", "s3.example.com:8333"},
++      {"x-amz-content-sha256", kEmptySha256},
++      {"x-amz-date", "20261203T155301Z"},
++  };
++  EXPECT_EQ(
++      "AWS4-HMAC-SHA256 "
++      "Credential=AKIAIOSFODNN7EXAMPLE/20261203/us-east-1/s3/aws4_request, "
++      "SignedHeaders=host;x-amz-content-sha256;x-amz-date, "
++      "Signature="
++      "37456fc9c8def4861978496b054aa35186df080cb55612b519e2eeb4f5b8d425",
++      ComputeSigV4Authorization(request, kAccessKeyId, kSecretAccessKey));
++}
++
++TEST(SigV4SignerTest, PutWithBody) {
++  SigV4Request request;
++  request.method = "PUT";
++  request.canonical_uri = "/bucket/sync/doc.json";
++  request.payload_sha256_hex = Sha256Hex(R"({"a":1})");
++  request.region = "us-east-1";
++  request.service = "s3";
++  request.time = TestTime();
++  request.signed_headers = {
++      {"host", "s3.example.com"},
++      {"x-amz-content-sha256", request.payload_sha256_hex},
++      {"x-amz-date", "20261203T155301Z"},
++  };
++  EXPECT_EQ(
++      "AWS4-HMAC-SHA256 "
++      "Credential=AKIAIOSFODNN7EXAMPLE/20261203/us-east-1/s3/aws4_request, "
++      "SignedHeaders=host;x-amz-content-sha256;x-amz-date, "
++      "Signature="
++      "75af8df63a71bcbf167deba1771ecf5b7efbed4e17625a8349f2bf6532061122",
++      ComputeSigV4Authorization(request, kAccessKeyId, kSecretAccessKey));
++}
++
++TEST(S3ConfigTest, UriEncodePath) {
++  EXPECT_EQ("a/b-c_d.e~f", UriEncodePath("a/b-c_d.e~f"));
++  EXPECT_EQ("a%20b%2Bc%3D%C3%A9", UriEncodePath("a b+c=\xC3\xA9"));
++}
++
++TEST(S3ConfigTest, ObjectUrlAndValidity) {
++  S3Config config;
++  config.endpoint = GURL("http://s3.example.com:8333/");
++  config.bucket = "bucket";
++  EXPECT_FALSE(config.IsValid());
++  config.access_key_id = kAccessKeyId;
++  config.secret_access_key = kSecretAccessKey;
++  EXPECT_TRUE(config.IsValid());
++  EXPECT_EQ(GURL("http://s3.example.com:8333/bucket/dir/a%20b.json"),
++            config.GetObjectUrl("dir/a b.json"));
++
++  config.endpoint = GURL("https://s3.example.com/prefix");
++  EXPECT_FALSE(config.IsValid());
++  config.endpoint = GURL("ftp://s3.example.com/");
++  EXPECT_FALSE(config.IsValid());
++}
++
++}  // namespace
++}  // namespace s3_sync
+-- 
+2.56.0
+

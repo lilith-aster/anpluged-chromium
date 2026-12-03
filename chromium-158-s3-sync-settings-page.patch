@@ -1,0 +1,893 @@
+From d751cde7a9de2e075a27bfa857c4abe565cf9686 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Fri, 4 Dec 2026 01:19:55 +0800
+Subject: [PATCH 4/4] [s3-sync] settings: add S3 sync page to chrome://settings
+
+Add chrome://settings/s3Sync, linked from the "You and Google" section,
+to configure S3SettingsSyncService on desktop. It mirrors the Android
+page: a toggle, the endpoint, region, bucket, object key prefix and
+access key id fields (saved when a field changes), a write-only secret
+access key field, and the status of the last sync cycle.
+
+S3SyncHandler serves the page and pushes "s3-sync-status-changed"
+whenever the service reports a state change.
+
+Verified: Linux build of chrome; the settings TypeScript compiles.
+---
+ .../resources/generated_resources_zh-CN.xtb   |  17 ++
+ chrome/app/settings_strings.grdp              |  62 ++++++++
+ chrome/browser/resources/settings/BUILD.gn    |   4 +
+ .../browser/resources/settings/lazy_load.ts   |   4 +
+ .../settings/people_page/people_page.html.ts  |   7 +
+ .../settings/people_page/people_page.ts       |   4 +
+ .../people_page/people_page_index.html.ts     |   5 +
+ .../settings/people_page/people_page_index.ts |   4 +
+ .../people_page/s3_sync_browser_proxy.ts      |  74 +++++++++
+ .../settings/people_page/s3_sync_page.css     |  27 ++++
+ .../settings/people_page/s3_sync_page.html.ts |  63 ++++++++
+ .../settings/people_page/s3_sync_page.ts      | 149 ++++++++++++++++++
+ chrome/browser/resources/settings/route.ts    |   1 +
+ chrome/browser/resources/settings/router.ts   |   1 +
+ chrome/browser/ui/webui/settings/BUILD.gn     |   3 +
+ .../ui/webui/settings/s3_sync_handler.cc      | 133 ++++++++++++++++
+ .../ui/webui/settings/s3_sync_handler.h       |  52 ++++++
+ .../settings_localized_strings_provider.cc    |  22 +++
+ .../browser/ui/webui/settings/settings_ui.cc  |   2 +
+ 19 files changed, 634 insertions(+)
+ create mode 100644 chrome/browser/resources/settings/people_page/s3_sync_browser_proxy.ts
+ create mode 100644 chrome/browser/resources/settings/people_page/s3_sync_page.css
+ create mode 100644 chrome/browser/resources/settings/people_page/s3_sync_page.html.ts
+ create mode 100644 chrome/browser/resources/settings/people_page/s3_sync_page.ts
+ create mode 100644 chrome/browser/ui/webui/settings/s3_sync_handler.cc
+ create mode 100644 chrome/browser/ui/webui/settings/s3_sync_handler.h
+
+diff --git a/chrome/app/resources/generated_resources_zh-CN.xtb b/chrome/app/resources/generated_resources_zh-CN.xtb
+index d6a0a5f925..b1ac77135c 100644
+--- a/chrome/app/resources/generated_resources_zh-CN.xtb
++++ b/chrome/app/resources/generated_resources_zh-CN.xtb
+@@ -10869,4 +10869,21 @@
+ <translation id="998347228911661591">同步标签页分组</translation>
+ <translation id="998747458861718449">检查(&amp;N)</translation>
+ <translation id="998852291477823323">配置的政策不允许执行此操作。</translation>
++<translation id="6136046490314085461">S3 同步</translation>
++<translation id="5181240637831864958">同步扩展程序数据</translation>
++<translation id="3670490810973547281">在 Chromium 打开期间，通过您的 S3 存储桶同步扩展程序使用 chrome.storage.sync 存储的数据</translation>
++<translation id="6980556318798848572">请输入有效的端点、存储桶和访问密钥</translation>
++<translation id="7897299899464332265">Chrome 同步正在同步扩展程序，已暂停</translation>
++<translation id="1097605396405798835">尚未同步</translation>
++<translation id="8100146664135062559">上次同步时间：<ph name="DATE_TIME"/></translation>
++<translation id="1637341958390626450">同步失败：<ph name="ERROR"/></translation>
++<translation id="3525745721570142287">存储桶</translation>
++<translation id="3056720590588772262">端点</translation>
++<translation id="6919974399547000276">服务器地址，不含路径，例如 https://s3.example.com</translation>
++<translation id="8378855320830505539">区域</translation>
++<translation id="7190952560053300734">存储桶名称</translation>
++<translation id="7227951382830615479">存储桶中的文件夹</translation>
++<translation id="6055034982795621890">访问密钥 ID</translation>
++<translation id="450397147676345113">私有访问密钥</translation>
++<translation id="696331394495350098">已保存，在此设备上加密存储</translation>
+ </translationbundle>
+\ No newline at end of file
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index e1bf5d14c9..a035763740 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -3614,6 +3614,68 @@
+       Google services
+     </message>
+ 
++    <!-- S3 sync page -->
++    <message name="IDS_SETTINGS_S3_SYNC_PAGE_TITLE" desc="Name of the settings subpage for syncing extension data through an S3-compatible bucket.">
++      S3 sync
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_ENABLED_TITLE" desc="Label of the toggle that turns S3 sync of extension data on or off.">
++      Sync extension data
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_ENABLED_SUMMARY" desc="Description of the S3 sync toggle.">
++      Syncs data that extensions store with chrome.storage.sync through your S3 bucket while Chromium is open
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_TITLE" desc="Label of the row showing the S3 sync status.">
++      Status
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_OFF" desc="S3 sync status shown when sync is turned off.">
++      Off
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_INCOMPLETE" desc="S3 sync status shown when sync is on but the endpoint, bucket or keys are missing or invalid.">
++      Enter a valid endpoint, bucket and access keys
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_BLOCKED_BY_CHROME_SYNC" desc="S3 sync status shown when S3 sync is on but does not run because Chrome Sync is syncing extension data.">
++      Paused while Chrome Sync syncs extensions
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_NOT_SYNCED" desc="S3 sync status shown when sync is configured but has not completed yet.">
++      Not synced yet
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_LAST_SYNCED" desc="S3 sync status showing when the last successful sync happened.">
++      Last synced <ph name="DATE_TIME">$1<ex>Dec 4, 2026, 1:30 AM</ex></ph>
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_STATUS_ERROR" desc="S3 sync status shown when the last sync failed. The error is a technical, untranslated description.">
++      Sync failed: <ph name="ERROR">$1<ex>Reading failed: HTTP status 403</ex></ph>
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_BUCKET_SECTION_TITLE" desc="Heading of the S3 bucket configuration fields.">
++      Bucket
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_ENDPOINT_TITLE" desc="Label of the S3 endpoint field.">
++      Endpoint
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_ENDPOINT_DESCRIPTION" desc="Explains what to enter as the S3 endpoint.">
++      Server address without a path, for example https://s3.example.com
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_REGION_TITLE" desc="Label of the S3 region field.">
++      Region
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_BUCKET_TITLE" desc="Label of the S3 bucket name field.">
++      Bucket name
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_PREFIX_TITLE" desc="Label of the field for the folder (object key prefix) inside the S3 bucket.">
++      Folder in bucket
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_ACCESS_KEY_ID_TITLE" desc="Label of the S3 access key ID field.">
++      Access key ID
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_SECRET_ACCESS_KEY_TITLE" desc="Label of the S3 secret access key field.">
++      Secret access key
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_SECRET_ACCESS_KEY_SET" desc="Placeholder of the secret access key field when a key is stored. The key itself is never shown.">
++      Saved, encrypted on this device
++    </message>
++    <message name="IDS_SETTINGS_S3_SYNC_VALUE_NOT_SET" desc="Placeholder of the secret access key field when no key is stored.">
++      Not set
++    </message>
++
+     <message name="IDS_SETTINGS_SYNC_DISCONNECT_EXPLANATION" desc="The text to display in the Sign out of Chrome dialog to stop syncing for non-managed profiles.">
+       Changes to your bookmarks, history, passwords, and other settings will no longer be synced to your Google Account. However, your existing data will remain stored in your Google Account and can be managed on <ph name="BEGIN_LINK">&lt;a href="$1" target=&quot;_blank&quot;&gt;<ex>&lt;a href="$1" target=&quot;_blank&quot;&gt;</ex></ph>Google Dashboard<ph name="END_LINK">&lt;/a&gt;<ex>&lt;/a&gt;</ex></ph>.
+     </message>
+diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
+index 480df5a9f2..871580a87f 100644
+--- a/chrome/browser/resources/settings/BUILD.gn
++++ b/chrome/browser/resources/settings/BUILD.gn
+@@ -346,6 +346,9 @@ build_webui("build") {
+     "people_page/people_page.ts",
+     "people_page/people_page_index.html.ts",
+     "people_page/people_page_index.ts",
++    "people_page/s3_sync_browser_proxy.ts",
++    "people_page/s3_sync_page.html.ts",
++    "people_page/s3_sync_page.ts",
+     "people_page/signout_dialog.html.ts",
+     "people_page/signout_dialog.ts",
+     "people_page/sync_account_control.html.ts",
+@@ -648,6 +651,7 @@ build_webui("build") {
+     "people_page/manage_profile.css",
+     "people_page/people_page.css",
+     "people_page/people_page_index.css",
++    "people_page/s3_sync_page.css",
+     "people_page/signout_dialog.css",
+     "people_page/sync_account_control.css",
+     "people_page/sync_controls.css",
+diff --git a/chrome/browser/resources/settings/lazy_load.ts b/chrome/browser/resources/settings/lazy_load.ts
+index a73530d276..c3fed55318 100644
+--- a/chrome/browser/resources/settings/lazy_load.ts
++++ b/chrome/browser/resources/settings/lazy_load.ts
+@@ -100,6 +100,7 @@ import './people_page/manage_profile.js';
+ // </if>
+ import './people_page/account_page.js';
+ import './people_page/google_services_page.js';
++import './people_page/s3_sync_page.js';
+ import './people_page/signout_dialog.js';
+ import './people_page/sync_controls_page.js';
+ import './people_page/sync_page.js';
+@@ -252,6 +253,9 @@ export {SettingsManageProfileElement} from './people_page/manage_profile.js';
+ export {ManageProfileBrowserProxyImpl, ProfileShortcutStatus} from './people_page/manage_profile_browser_proxy.js';
+ export type {ManageProfileBrowserProxy} from './people_page/manage_profile_browser_proxy.js';
+ // </if>
++export {S3SyncBrowserProxyImpl, S3SyncState} from './people_page/s3_sync_browser_proxy.js';
++export type {S3SyncBrowserProxy, S3SyncSettings, S3SyncStatus} from './people_page/s3_sync_browser_proxy.js';
++export {SettingsS3SyncPageElement} from './people_page/s3_sync_page.js';
+ export {SettingsSyncControlsElement} from './people_page/sync_controls.js';
+ export {SettingsSyncEncryptionOptionsElement} from './people_page/sync_encryption_options.js';
+ export {SettingsSyncPageElement} from './people_page/sync_page.js';
+diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
+index b3303085ac..95eced2068 100644
+--- a/chrome/browser/resources/settings/people_page/people_page.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
+@@ -105,6 +105,13 @@ export function getHtml(this: SettingsPeoplePageElement) {
+             ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
+         </cr-link-row>
+ 
++        <cr-link-row id="s3-sync"
++            label="$i18n{s3SyncPageTitle}"
++            sub-label="$i18n{s3SyncEnabledTitle}"
++            @click="${this.onS3SyncClick_}"
++            role-description="$i18n{subpageArrowRoleDescription}">
++        </cr-link-row>
++
+ <if expr="not is_chromeos">
+         ${this.signinAllowed_ ? html`
+           <cr-link-row id="manage-google-account"
+diff --git a/chrome/browser/resources/settings/people_page/people_page.ts b/chrome/browser/resources/settings/people_page/people_page.ts
+index 0dcc177daa..1fcacb1a71 100644
+--- a/chrome/browser/resources/settings/people_page/people_page.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.ts
+@@ -335,6 +335,10 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
+     Router.getInstance().navigateTo(routes.GOOGLE_SERVICES);
+   }
+ 
++  protected onS3SyncClick_() {
++    Router.getInstance().navigateTo(routes.S3_SYNC);
++  }
++
+   protected shouldLinkToAccountSettingsPage_(): boolean {
+     return this.replaceSyncPromosWithSignInPromos_ && !!this.syncStatus &&
+         this.syncStatus.signedInState === SignedInState.SIGNED_IN;
+diff --git a/chrome/browser/resources/settings/people_page/people_page_index.html.ts b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
+index 06356e3378..af44c599da 100644
+--- a/chrome/browser/resources/settings/people_page/people_page_index.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
+@@ -24,6 +24,11 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
+       route-path="${this.routes_.SYNC_ADVANCED.path}">
+   </settings-sync-controls-page>
+ 
++  <settings-s3-sync-page slot="view" id="s3Sync"
++      data-parent-view-id="parent"
++      route-path="${this.routes_.S3_SYNC.path}">
++  </settings-s3-sync-page>
++
+ <if expr="not is_chromeos">
+    <settings-manage-profile slot="view" id="manageProfile"
+        data-parent-view-id="parent"
+diff --git a/chrome/browser/resources/settings/people_page/people_page_index.ts b/chrome/browser/resources/settings/people_page/people_page_index.ts
+index ad543e787c..fb26147989 100644
+--- a/chrome/browser/resources/settings/people_page/people_page_index.ts
++++ b/chrome/browser/resources/settings/people_page/people_page_index.ts
+@@ -78,6 +78,10 @@ export class SettingsPeoplePageIndexElement extends
+           this.$.viewManager.switchView(
+               'syncControls', 'no-animation', 'no-animation');
+           break;
++        case routes.S3_SYNC:
++          this.$.viewManager.switchView(
++              's3Sync', 'no-animation', 'no-animation');
++          break;
+         case routes.ACCOUNT:
+           assert(this.replaceSyncPromosWithSignInPromos_);
+           this.$.viewManager.switchView(
+diff --git a/chrome/browser/resources/settings/people_page/s3_sync_browser_proxy.ts b/chrome/browser/resources/settings/people_page/s3_sync_browser_proxy.ts
+new file mode 100644
+index 0000000000..938dde0fbd
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/s3_sync_browser_proxy.ts
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {sendWithPromise} from 'chrome://resources/js/cr.js';
++
++/**
++ * Configuration of S3 sync for chrome.storage.sync. Must be kept in sync with
++ * S3SettingsSyncService::Settings.
++ */
++export interface S3SyncSettings {
++  enabled: boolean;
++  endpoint: string;
++  region: string;
++  bucket: string;
++  prefix: string;
++  accessKeyId: string;
++}
++
++/** Must be kept in sync with S3SettingsSyncService::State. */
++export enum S3SyncState {
++  OFF = 0,
++  INCOMPLETE = 1,
++  BLOCKED_BY_CHROME_SYNC = 2,
++  ACTIVE = 3,
++}
++
++export interface S3SyncStatus {
++  state: S3SyncState;
++  hasSecretAccessKey: boolean;
++  // Localized time of the last successful sync, or empty if none.
++  lastSyncTime: string;
++  // Error of the last sync, or empty. Not localized.
++  lastError: string;
++}
++
++/**
++ * Talks to the S3SyncHandler. The handler sends 's3-sync-status-changed' with
++ * an S3SyncStatus whenever the status may have changed.
++ */
++export interface S3SyncBrowserProxy {
++  getSettings(): Promise<S3SyncSettings>;
++  setSettings(settings: S3SyncSettings): void;
++  setSecretAccessKey(secret: string): void;
++  getStatus(): Promise<S3SyncStatus>;
++}
++
++export class S3SyncBrowserProxyImpl implements S3SyncBrowserProxy {
++  getSettings() {
++    return sendWithPromise<S3SyncSettings>('getS3SyncSettings');
++  }
++
++  setSettings(settings: S3SyncSettings) {
++    chrome.send('setS3SyncSettings', [settings]);
++  }
++
++  setSecretAccessKey(secret: string) {
++    chrome.send('setS3SyncSecretAccessKey', [secret]);
++  }
++
++  getStatus() {
++    return sendWithPromise<S3SyncStatus>('getS3SyncStatus');
++  }
++
++  static getInstance(): S3SyncBrowserProxy {
++    return instance || (instance = new S3SyncBrowserProxyImpl());
++  }
++
++  static setInstance(obj: S3SyncBrowserProxy) {
++    instance = obj;
++  }
++}
++
++let instance: S3SyncBrowserProxy|null = null;
+diff --git a/chrome/browser/resources/settings/people_page/s3_sync_page.css b/chrome/browser/resources/settings/people_page/s3_sync_page.css
+new file mode 100644
+index 0000000000..5270e407a8
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/s3_sync_page.css
+@@ -0,0 +1,27 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=chrome://resources/cr_elements/cr_shared_style_lit.css.js
++ * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
++ * #import=../settings_shared_lit.css.js
++ * #include=cr-shared-style-lit settings-shared-lit
++ * #css_wrapper_metadata_end */
++
++h2 {
++  padding-inline-start: var(--cr-section-padding);
++  padding-top: 16px;
++}
++
++.field-list {
++  display: flex;
++  flex-direction: column;
++  gap: 16px;
++  padding: 0 var(--cr-section-padding) 16px;
++}
++
++.field-description {
++  margin-top: -12px;
++}
+diff --git a/chrome/browser/resources/settings/people_page/s3_sync_page.html.ts b/chrome/browser/resources/settings/people_page/s3_sync_page.html.ts
+new file mode 100644
+index 0000000000..7da34dd04c
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/s3_sync_page.html.ts
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from '//resources/lit/v3_0/lit.rollup.js';
++
++import type {SettingsS3SyncPageElement} from './s3_sync_page.js';
++
++export function getHtml(this: SettingsS3SyncPageElement) {
++  return html`<!--_html_template_start_-->
++<settings-subpage page-title="$i18n{s3SyncPageTitle}"
++    route-path="${this.routePath}">
++  <div class="cr-row first">
++    <div class="flex cr-padded-text" id="enabledLabel">
++      <div>$i18n{s3SyncEnabledTitle}</div>
++      <div class="secondary">$i18n{s3SyncEnabledSummary}</div>
++    </div>
++    <cr-toggle id="enabledToggle" .checked="${this.settings_.enabled}"
++        @change="${this.onEnabledChange_}" aria-labelledby="enabledLabel">
++    </cr-toggle>
++  </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text">
++      <div>$i18n{s3SyncStatusTitle}</div>
++      <div class="secondary" id="status">${this.getStatusText_()}</div>
++    </div>
++  </div>
++
++  <h2 class="cr-title-text">$i18n{s3SyncBucketSectionTitle}</h2>
++  <div class="field-list">
++    <cr-input id="endpoint" label="$i18n{s3SyncEndpointTitle}"
++        .value="${this.settings_.endpoint}" data-field="endpoint"
++        placeholder="https://s3.example.com" type="url"
++        @change="${this.onFieldChange_}" spellcheck="false">
++    </cr-input>
++    <div class="secondary field-description">
++      $i18n{s3SyncEndpointDescription}
++    </div>
++    <cr-input id="region" label="$i18n{s3SyncRegionTitle}"
++        .value="${this.settings_.region}" data-field="region"
++        @change="${this.onFieldChange_}" spellcheck="false">
++    </cr-input>
++    <cr-input id="bucket" label="$i18n{s3SyncBucketTitle}"
++        .value="${this.settings_.bucket}" data-field="bucket"
++        @change="${this.onFieldChange_}" spellcheck="false">
++    </cr-input>
++    <cr-input id="prefix" label="$i18n{s3SyncPrefixTitle}"
++        .value="${this.settings_.prefix}" data-field="prefix"
++        @change="${this.onFieldChange_}" spellcheck="false">
++    </cr-input>
++    <cr-input id="accessKeyId" label="$i18n{s3SyncAccessKeyIdTitle}"
++        .value="${this.settings_.accessKeyId}" data-field="accessKeyId"
++        @change="${this.onFieldChange_}" spellcheck="false" autocomplete="off">
++    </cr-input>
++    <cr-input id="secretAccessKey" label="$i18n{s3SyncSecretAccessKeyTitle}"
++        type="password" autocomplete="new-password"
++        placeholder="${this.getSecretPlaceholder_()}"
++        @change="${this.onSecretChange_}" spellcheck="false">
++    </cr-input>
++  </div>
++</settings-subpage>
++<!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/settings/people_page/s3_sync_page.ts b/chrome/browser/resources/settings/people_page/s3_sync_page.ts
+new file mode 100644
+index 0000000000..98c096aed7
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/s3_sync_page.ts
+@@ -0,0 +1,149 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview 'settings-s3-sync-page' configures syncing of extension data
++ * (chrome.storage.sync) through an S3-compatible bucket.
++ */
++import 'chrome://resources/cr_elements/cr_input/cr_input.js';
++import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
++import '../settings_page/settings_subpage.js';
++
++import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
++import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
++import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {loadTimeData} from '../i18n_setup.js';
++import {SettingsViewMixinLit} from '../settings_page/settings_view_mixin_lit.js';
++
++import type {S3SyncBrowserProxy, S3SyncSettings, S3SyncStatus} from './s3_sync_browser_proxy.js';
++import {S3SyncBrowserProxyImpl, S3SyncState} from './s3_sync_browser_proxy.js';
++import {getCss} from './s3_sync_page.css.js';
++import {getHtml} from './s3_sync_page.html.js';
++
++type TextField = 'endpoint'|'region'|'bucket'|'prefix'|'accessKeyId';
++
++const SettingsS3SyncPageElementBase =
++    SettingsViewMixinLit(WebUiListenerMixinLit(CrLitElement));
++
++export class SettingsS3SyncPageElement extends SettingsS3SyncPageElementBase {
++  static get is() {
++    return 'settings-s3-sync-page';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      settings_: {type: Object},
++      status_: {type: Object},
++    };
++  }
++
++  protected accessor settings_: S3SyncSettings = {
++    enabled: false,
++    endpoint: '',
++    region: '',
++    bucket: '',
++    prefix: '',
++    accessKeyId: '',
++  };
++  protected accessor status_: S3SyncStatus = {
++    state: S3SyncState.OFF,
++    hasSecretAccessKey: false,
++    lastSyncTime: '',
++    lastError: '',
++  };
++  private browserProxy_: S3SyncBrowserProxy =
++      S3SyncBrowserProxyImpl.getInstance();
++
++  override connectedCallback() {
++    super.connectedCallback();
++
++    this.browserProxy_.getSettings().then(settings => {
++      this.settings_ = settings;
++    });
++    this.browserProxy_.getStatus().then(this.onStatusChanged_.bind(this));
++    this.addWebUiListener(
++        's3-sync-status-changed', this.onStatusChanged_.bind(this));
++  }
++
++  private onStatusChanged_(status: S3SyncStatus) {
++    this.status_ = status;
++  }
++
++  private saveSettings_(settings: S3SyncSettings) {
++    this.settings_ = settings;
++    this.browserProxy_.setSettings(settings);
++  }
++
++  protected onEnabledChange_(event: Event) {
++    this.saveSettings_({
++      ...this.settings_,
++      enabled: (event.target as CrToggleElement).checked,
++    });
++  }
++
++  protected onFieldChange_(event: Event) {
++    const input = event.target as CrInputElement;
++    const field = input.dataset['field'] as TextField;
++    const value = input.value.trim();
++    if (value === this.settings_[field]) {
++      return;
++    }
++    this.saveSettings_({...this.settings_, [field]: value});
++  }
++
++  protected onSecretChange_(event: Event) {
++    const input = event.target as CrInputElement;
++    const secret = input.value.trim();
++    // The stored secret is never shown. An empty value keeps it.
++    input.value = '';
++    if (secret) {
++      this.browserProxy_.setSecretAccessKey(secret);
++    }
++  }
++
++  protected getSecretPlaceholder_(): string {
++    return loadTimeData.getString(
++        this.status_.hasSecretAccessKey ? 's3SyncSecretAccessKeySet' :
++                                          's3SyncValueNotSet');
++  }
++
++  protected getStatusText_(): string {
++    switch (this.status_.state) {
++      case S3SyncState.OFF:
++        return loadTimeData.getString('s3SyncStatusOff');
++      case S3SyncState.INCOMPLETE:
++        return loadTimeData.getString('s3SyncStatusIncomplete');
++      case S3SyncState.BLOCKED_BY_CHROME_SYNC:
++        return loadTimeData.getString('s3SyncStatusBlockedByChromeSync');
++      case S3SyncState.ACTIVE:
++        if (this.status_.lastError) {
++          return loadTimeData.getStringF(
++              's3SyncStatusError', this.status_.lastError);
++        }
++        if (this.status_.lastSyncTime) {
++          return loadTimeData.getStringF(
++              's3SyncStatusLastSynced', this.status_.lastSyncTime);
++        }
++        return loadTimeData.getString('s3SyncStatusNotSynced');
++    }
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'settings-s3-sync-page': SettingsS3SyncPageElement;
++  }
++}
++
++customElements.define(SettingsS3SyncPageElement.is, SettingsS3SyncPageElement);
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+index 257eee5f0e..8c7ccf76b2 100644
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -172,6 +172,7 @@ function createRoutes(): SettingsRoutes {
+ 
+     r.SYNC = r.PEOPLE.createChild('/syncSetup');
+     r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
++    r.S3_SYNC = r.PEOPLE.createChild('/s3Sync');
+   }
+ 
+   if (visibility.ai !== false && loadTimeData.getBoolean('showAiPage')) {
+diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
+index 47b4a045f3..96a47772e7 100644
+--- a/chrome/browser/resources/settings/router.ts
++++ b/chrome/browser/resources/settings/router.ts
+@@ -54,6 +54,7 @@ export interface SettingsRoutes {
+   PRIVACY_GUIDE: Route;
+   RESET: Route;
+   RESET_DIALOG: Route;
++  S3_SYNC: Route;
+   SAFETY_HUB: Route;
+   SEARCH: Route;
+   SEARCH_ENGINES: Route;
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index a669b28f1b..dc3314c5bd 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -34,6 +34,7 @@ source_set("settings") {
+     "protocol_handlers_handler.h",
+     "recent_site_settings_helper.h",
+     "reset_settings_handler.h",
++    "s3_sync_handler.h",
+     "safety_hub_handler.h",
+     "saved_info_handler.h",
+     "search_engines_handler.h",
+@@ -58,6 +59,7 @@ source_set("settings") {
+     "//base",
+     "//chrome/browser:shell_integration",
+     "//chrome/browser/engagement",
++    "//chrome/browser/extensions",
+     "//chrome/browser/importer",
+     "//chrome/browser/net",
+     "//chrome/browser/obsolete_system",
+@@ -167,6 +169,7 @@ source_set("impl") {
+     "protocol_handlers_handler.cc",
+     "recent_site_settings_helper.cc",
+     "reset_settings_handler.cc",
++    "s3_sync_handler.cc",
+     "safety_hub_handler.cc",
+     "saved_info_handler.cc",
+     "search_engines_handler.cc",
+diff --git a/chrome/browser/ui/webui/settings/s3_sync_handler.cc b/chrome/browser/ui/webui/settings/s3_sync_handler.cc
+new file mode 100644
+index 0000000000..a99d1ff994
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/s3_sync_handler.cc
+@@ -0,0 +1,133 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/settings/s3_sync_handler.h"
++
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/i18n/time_formatting.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "content/public/browser/web_ui.h"
++
++namespace settings {
++
++namespace {
++
++using extensions::S3SettingsSyncService;
++
++constexpr char kEnabledKey[] = "enabled";
++constexpr char kEndpointKey[] = "endpoint";
++constexpr char kRegionKey[] = "region";
++constexpr char kBucketKey[] = "bucket";
++constexpr char kPrefixKey[] = "prefix";
++constexpr char kAccessKeyIdKey[] = "accessKeyId";
++
++std::string GetString(const base::DictValue& dict, const char* key) {
++  const std::string* value = dict.FindString(key);
++  return value ? *value : std::string();
++}
++
++}  // namespace
++
++S3SyncHandler::S3SyncHandler(Profile* profile)
++    : service_(extensions::S3SettingsSyncServiceFactory::GetForBrowserContext(
++          profile)) {}
++
++S3SyncHandler::~S3SyncHandler() = default;
++
++void S3SyncHandler::RegisterMessages() {
++  web_ui()->RegisterMessageCallback(
++      "getS3SyncSettings",
++      base::BindRepeating(&S3SyncHandler::HandleGetSettings,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "setS3SyncSettings",
++      base::BindRepeating(&S3SyncHandler::HandleSetSettings,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "setS3SyncSecretAccessKey",
++      base::BindRepeating(&S3SyncHandler::HandleSetSecretAccessKey,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "getS3SyncStatus", base::BindRepeating(&S3SyncHandler::HandleGetStatus,
++                                             base::Unretained(this)));
++}
++
++void S3SyncHandler::OnJavascriptAllowed() {
++  if (service_) {
++    service_observation_.Observe(service_);
++  }
++}
++
++void S3SyncHandler::OnJavascriptDisallowed() {
++  service_observation_.Reset();
++}
++
++void S3SyncHandler::OnS3SyncStateChanged() {
++  FireWebUIListener("s3-sync-status-changed", GetStatus());
++}
++
++void S3SyncHandler::HandleGetSettings(const base::ListValue& args) {
++  AllowJavascript();
++  S3SettingsSyncService::Settings settings =
++      service_ ? service_->GetSettings() : S3SettingsSyncService::Settings();
++  ResolveJavascriptCallback(args[0],
++                            base::DictValue()
++                                .Set(kEnabledKey, settings.enabled)
++                                .Set(kEndpointKey, settings.endpoint)
++                                .Set(kRegionKey, settings.region)
++                                .Set(kBucketKey, settings.bucket)
++                                .Set(kPrefixKey, settings.prefix)
++                                .Set(kAccessKeyIdKey, settings.access_key_id));
++}
++
++void S3SyncHandler::HandleSetSettings(const base::ListValue& args) {
++  const base::DictValue* dict = args[0].GetIfDict();
++  if (!service_ || !dict) {
++    return;
++  }
++  S3SettingsSyncService::Settings settings;
++  settings.enabled = dict->FindBool(kEnabledKey).value_or(false);
++  settings.endpoint = GetString(*dict, kEndpointKey);
++  settings.region = GetString(*dict, kRegionKey);
++  settings.bucket = GetString(*dict, kBucketKey);
++  settings.prefix = GetString(*dict, kPrefixKey);
++  settings.access_key_id = GetString(*dict, kAccessKeyIdKey);
++  service_->SetSettings(settings);
++}
++
++void S3SyncHandler::HandleSetSecretAccessKey(const base::ListValue& args) {
++  const std::string* secret = args[0].GetIfString();
++  if (!service_ || !secret || secret->empty()) {
++    return;
++  }
++  service_->SetSecretAccessKey(*secret);
++}
++
++void S3SyncHandler::HandleGetStatus(const base::ListValue& args) {
++  AllowJavascript();
++  ResolveJavascriptCallback(args[0], GetStatus());
++}
++
++base::DictValue S3SyncHandler::GetStatus() const {
++  if (!service_) {
++    return base::DictValue()
++        .Set("state", static_cast<int>(S3SettingsSyncService::State::kOff))
++        .Set("hasSecretAccessKey", false)
++        .Set("lastSyncTime", std::string())
++        .Set("lastError", std::string());
++  }
++  base::Time last_success = service_->GetLastSuccessTime();
++  return base::DictValue()
++      .Set("state", static_cast<int>(service_->GetState()))
++      .Set("hasSecretAccessKey", service_->HasSecretAccessKey())
++      .Set("lastSyncTime", last_success.is_null()
++                               ? std::u16string()
++                               : base::TimeFormatShortDateAndTime(last_success))
++      .Set("lastError", service_->GetLastError());
++}
++
++}  // namespace settings
+diff --git a/chrome/browser/ui/webui/settings/s3_sync_handler.h b/chrome/browser/ui/webui/settings/s3_sync_handler.h
+new file mode 100644
+index 0000000000..b45c83f16f
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/s3_sync_handler.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_SETTINGS_S3_SYNC_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_SETTINGS_S3_SYNC_HANDLER_H_
++
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/api/storage/s3_settings_sync_service.h"
++#include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
++
++class Profile;
++
++namespace settings {
++
++// Handles the S3 sync subpage, which configures syncing of chrome.storage.sync
++// through an S3-compatible bucket.
++class S3SyncHandler : public SettingsPageUIHandler,
++                      public extensions::S3SettingsSyncService::Observer {
++ public:
++  explicit S3SyncHandler(Profile* profile);
++  S3SyncHandler(const S3SyncHandler&) = delete;
++  S3SyncHandler& operator=(const S3SyncHandler&) = delete;
++  ~S3SyncHandler() override;
++
++  // SettingsPageUIHandler:
++  void RegisterMessages() override;
++  void OnJavascriptAllowed() override;
++  void OnJavascriptDisallowed() override;
++
++  // extensions::S3SettingsSyncService::Observer:
++  void OnS3SyncStateChanged() override;
++
++ private:
++  void HandleGetSettings(const base::ListValue& args);
++  void HandleSetSettings(const base::ListValue& args);
++  void HandleSetSecretAccessKey(const base::ListValue& args);
++  void HandleGetStatus(const base::ListValue& args);
++
++  base::DictValue GetStatus() const;
++
++  const raw_ptr<extensions::S3SettingsSyncService> service_;
++  base::ScopedObservation<extensions::S3SettingsSyncService,
++                          extensions::S3SettingsSyncService::Observer>
++      service_observation_{this};
++};
++
++}  // namespace settings
++
++#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_S3_SYNC_HANDLER_H_
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 0bdda85eaa..37975a17fa 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -2504,6 +2504,28 @@ void AddPeopleStrings(content::WebUIDataSource* html_source, Profile* profile) {
+       {"accountDataTypesBody", IDS_SETTINGS_ACCOUNT_BODY},
+ #endif
+       {"googleServicesPageTitle", IDS_SETTINGS_GOOGLE_SERVICES_PAGE_TITLE},
++      {"s3SyncPageTitle", IDS_SETTINGS_S3_SYNC_PAGE_TITLE},
++      {"s3SyncEnabledTitle", IDS_SETTINGS_S3_SYNC_ENABLED_TITLE},
++      {"s3SyncEnabledSummary", IDS_SETTINGS_S3_SYNC_ENABLED_SUMMARY},
++      {"s3SyncStatusTitle", IDS_SETTINGS_S3_SYNC_STATUS_TITLE},
++      {"s3SyncStatusOff", IDS_SETTINGS_S3_SYNC_STATUS_OFF},
++      {"s3SyncStatusIncomplete", IDS_SETTINGS_S3_SYNC_STATUS_INCOMPLETE},
++      {"s3SyncStatusBlockedByChromeSync",
++       IDS_SETTINGS_S3_SYNC_STATUS_BLOCKED_BY_CHROME_SYNC},
++      {"s3SyncStatusNotSynced", IDS_SETTINGS_S3_SYNC_STATUS_NOT_SYNCED},
++      {"s3SyncStatusLastSynced", IDS_SETTINGS_S3_SYNC_STATUS_LAST_SYNCED},
++      {"s3SyncStatusError", IDS_SETTINGS_S3_SYNC_STATUS_ERROR},
++      {"s3SyncBucketSectionTitle", IDS_SETTINGS_S3_SYNC_BUCKET_SECTION_TITLE},
++      {"s3SyncEndpointTitle", IDS_SETTINGS_S3_SYNC_ENDPOINT_TITLE},
++      {"s3SyncEndpointDescription", IDS_SETTINGS_S3_SYNC_ENDPOINT_DESCRIPTION},
++      {"s3SyncRegionTitle", IDS_SETTINGS_S3_SYNC_REGION_TITLE},
++      {"s3SyncBucketTitle", IDS_SETTINGS_S3_SYNC_BUCKET_TITLE},
++      {"s3SyncPrefixTitle", IDS_SETTINGS_S3_SYNC_PREFIX_TITLE},
++      {"s3SyncAccessKeyIdTitle", IDS_SETTINGS_S3_SYNC_ACCESS_KEY_ID_TITLE},
++      {"s3SyncSecretAccessKeyTitle",
++       IDS_SETTINGS_S3_SYNC_SECRET_ACCESS_KEY_TITLE},
++      {"s3SyncSecretAccessKeySet", IDS_SETTINGS_S3_SYNC_SECRET_ACCESS_KEY_SET},
++      {"s3SyncValueNotSet", IDS_SETTINGS_S3_SYNC_VALUE_NOT_SET},
+       {"syncDisabledUserInformation", IDS_SETTINGS_ACCOUNT_SYNC_DISABLED},
+ #if BUILDFLAG(IS_CHROMEOS)
+       {"manageDeviceAccounts", IDS_ACCOUNT_CHROMEOS_DEVICE_ACCOUNTS},
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 1437a643e2..7da4e319e8 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -82,6 +82,7 @@
+ #include "chrome/browser/ui/webui/settings/profile_info_handler.h"
+ #include "chrome/browser/ui/webui/settings/protocol_handlers_handler.h"
+ #include "chrome/browser/ui/webui/settings/reset_settings_handler.h"
++#include "chrome/browser/ui/webui/settings/s3_sync_handler.h"
+ #include "chrome/browser/ui/webui/settings/safety_hub_handler.h"
+ #include "chrome/browser/ui/webui/settings/saved_info_handler.h"
+ #include "chrome/browser/ui/webui/settings/search/settings_search_handler.h"
+@@ -471,6 +472,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+ 
+   AddSettingsPageUIHandler(std::make_unique<AboutHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ResetSettingsHandler>(profile));
++  AddSettingsPageUIHandler(std::make_unique<S3SyncHandler>(profile));
+ 
+   // Add a handler to provide pluralized strings.
+   auto plural_string_handler = std::make_unique<PluralStringHandler>();
+-- 
+2.56.0
+
