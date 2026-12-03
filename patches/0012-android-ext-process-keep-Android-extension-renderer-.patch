@@ -1,0 +1,41 @@
+From 26c0905d196dfdb8a2635a721887cfdbfdb48a73 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:21 +0800
+Subject: [PATCH 12/17] [android-ext] process: keep Android extension renderer
+ bindings active
+
+Use the existing native renderer priority override for mapped extension processes on Android.
+
+Origin: titanium/patch.sh:136-139
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../chrome_content_browser_client_extensions_part.cc        | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc b/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
+index 318955c835..2225eb3208 100644
+--- a/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
++++ b/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
+@@ -17,6 +17,8 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/process/process.h"
++#include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/component_loader.h"
+@@ -818,6 +820,10 @@ void ChromeContentBrowserClientExtensionsPart::SiteInstanceGotProcessAndSite(
+   // than how many instances it has in that process.
+   ProcessMap::Get(context)->Insert(extension->id(),
+                                    site_instance->GetProcess()->GetID());
++#if BUILDFLAG(IS_ANDROID)
++  site_instance->GetProcess()->SetPriorityOverride(
++      base::Process::Priority::kUserBlocking);
++#endif
+ }
+ 
+ bool ChromeContentBrowserClientExtensionsPart::
+-- 
+2.56.0
+

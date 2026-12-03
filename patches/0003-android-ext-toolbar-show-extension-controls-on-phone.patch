@@ -1,0 +1,184 @@
+From ede4c76c4808f548b02d7214ca04b04030b05b82 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:16 +0800
+Subject: [PATCH 03/17] [android-ext] toolbar: show extension controls on
+ phones
+
+Upstream Android provides the extension toolbar stub only on tablets. Initialize the shared coordinator on phones, render it during toolbar animation, and bound extension controls using the width-consumer machinery.
+
+Origin: titanium/patch.sh:103-113
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../browser/toolbar/ToolbarManager.java       |  2 +-
+ .../toolbar/java/res/layout/toolbar_phone.xml |  7 ++
+ .../browser/toolbar/top/ToolbarPhone.java     | 83 +++++++++++++++++++
+ 3 files changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 34e9908842..91b734011a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2835,7 +2835,7 @@ public class ToolbarManager
+                                                         mActivityTabProvider.asObservable(),
+                                                         mTabCreatorManager.getTabCreator(false),
+                                                         getBrowsingModeThemeColorProvider(),
+-                                                        (ToolbarTablet) mToolbarLayout,
++                                                        mToolbarLayout,
+                                                         contextMenuPopulatorFactory,
+                                                         selectionDropdownMenuDelegate,
+                                                         mTabModelSelector,
+diff --git a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+index 9e1f21d5a0..a7d31ee849 100644
+--- a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+@@ -74,6 +74,13 @@ found in the LICENSE file.
+             android:layout_height="match_parent"
+             android:visibility="gone"/>
+ 
++        <ViewStub
++            android:id="@+id/extensions_toolbar_container_stub"
++            android:inflatedId="@+id/extensions_toolbar_container"
++            android:layout_width="wrap_content"
++            android:layout_height="?attr/toolbarButtonHeight"
++            android:layout_marginVertical="?attr/toolbarButtonMarginVertical" />
++
+         <org.chromium.chrome.browser.toolbar.top.ToggleTabStackButton
+             android:id="@+id/tab_switcher_button"
+             style="@style/ToolbarHoverableButton"
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index fd98066d26..2e98bd41fe 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -66,6 +66,7 @@ import org.chromium.build.annotations.NullUnmarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.layouts.toolbar.ToolbarWidthConsumer;
+ import org.chromium.chrome.browser.ntp.NewTabPageUtils;
+ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
+ import org.chromium.chrome.browser.omnibox.LocationBar;
+@@ -88,6 +89,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarTabController;
+ import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
+ import org.chromium.chrome.browser.toolbar.back_button.BackButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.download_button.DownloadButtonCoordinator;
++import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
+ import org.chromium.chrome.browser.toolbar.forward_button.ForwardButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.home_button.HomeButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
+@@ -163,6 +165,7 @@ public class ToolbarPhone extends ToolbarLayout
+     private MonotonicObservableSupplier<Tracker> mTrackerSupplier;
+ 
+     private ViewGroup mToolbarButtonsContainer;
++    private @Nullable ExtensionsToolbarCoordinator mExtensionsToolbarCoordinator;
+     private @MonotonicNonNull OptionalButtonCoordinator mOptionalButtonCoordinator;
+     // Non-null after inflation occurs.
+     private ImageView mHomeButton;
+@@ -706,6 +709,9 @@ public class ToolbarPhone extends ToolbarLayout
+         }
+         if (!mDisableLocationBarRelayout) {
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            if (updateExtensionsToolbarWidth(widthMeasureSpec)) {
++                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            }
+ 
+             boolean changed =
+                     layoutLocationBarWithoutAnimationExpansion(
+@@ -727,11 +733,77 @@ public class ToolbarPhone extends ToolbarLayout
+             if (!changed) return;
+         } else {
+             updateUnfocusedLocationBarLayoutParams();
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            if (updateExtensionsToolbarWidth(widthMeasureSpec)) {
++                updateUnfocusedLocationBarLayoutParams();
++                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            }
++            return;
+         }
+ 
+         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+     }
+ 
++    @Override
++    public void setExtensionsToolbarCoordinator(
++            @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
++        mExtensionsToolbarCoordinator = extensionsToolbarCoordinator;
++    }
++
++    /** Allocates the phone toolbar's remaining width to extension actions. */
++    private boolean updateExtensionsToolbarWidth(int widthMeasureSpec) {
++        if (mExtensionsToolbarCoordinator == null) {
++            return false;
++        }
++
++        View extensionsToolbarContainer = findViewById(R.id.extensions_toolbar_container);
++        if (extensionsToolbarContainer == null || mToolbarButtonsContainer == null) {
++            return false;
++        }
++
++        int toolbarWidth = MeasureSpec.getSize(widthMeasureSpec);
++        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
++            toolbarWidth = getMeasuredWidth();
++        }
++
++        int fixedButtonWidth =
++                mToolbarButtonsContainer.getPaddingLeft()
++                        + mToolbarButtonsContainer.getPaddingRight();
++        for (int i = 0; i < mToolbarButtonsContainer.getChildCount(); i++) {
++            View child = mToolbarButtonsContainer.getChildAt(i);
++            if (child != extensionsToolbarContainer && child.getVisibility() != View.GONE) {
++                fixedButtonWidth += child.getMeasuredWidth();
++            }
++        }
++
++        int minUrlWidth =
++                getResources()
++                        .getDimensionPixelSize(
++                                org.chromium.chrome.browser.omnibox.R.dimen.location_bar_min_url_width);
++        int availableWidth =
++                Math.max(
++                        0,
++                        toolbarWidth
++                                - getBoundsAfterAccountingForLeftButton()
++                                - Math.max(mToolbarSidePaddingForNtp, fixedButtonWidth)
++                                - minUrlWidth);
++
++        ToolbarWidthConsumer[] extensionWidthConsumers = {
++            mExtensionsToolbarCoordinator.getPoppedOutActionWidthConsumer(),
++            mExtensionsToolbarCoordinator.getMenuButtonWidthConsumer(),
++            mExtensionsToolbarCoordinator.getRequestAccessButtonWidthConsumer(),
++            mExtensionsToolbarCoordinator.getActionListWidthConsumer()
++        };
++        for (ToolbarWidthConsumer widthConsumer : extensionWidthConsumers) {
++            availableWidth =
++                    Math.max(
++                            0,
++                            availableWidth - widthConsumer.updateVisibility(availableWidth));
++        }
++
++        return true;
++    }
++
+     /**
+      * @return True if layout bar's unfocused width has changed, potentially causing updates to
+      *     visual elements. If this happens during measurement pass, then toolbar's layout needs to
+@@ -1714,6 +1786,17 @@ public class ToolbarPhone extends ToolbarLayout
+             }
+         }
+ 
++        View extensionsToolbarContainer = findViewById(R.id.extensions_toolbar_container);
++        if (extensionsToolbarContainer != null
++                && extensionsToolbarContainer.getVisibility() != View.GONE
++                && extensionsToolbarContainer.getWidth() != 0) {
++            canvas.save();
++            ViewUtils.translateCanvasToView(
++                    mToolbarButtonsContainer, extensionsToolbarContainer, canvas);
++            extensionsToolbarContainer.draw(canvas);
++            canvas.restore();
++        }
++
+         // Draw the tab stack button and associated text if necessary.
+         ToggleTabStackButtonCoordinator tabSwitcherButtonCoordinator =
+                 getTabSwitcherButtonCoordinator();
+-- 
+2.56.0
+

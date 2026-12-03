@@ -1,0 +1,489 @@
+From 84294fef59a48439dcfb1c045929f53fac793b9f Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:39:25 +0800
+Subject: [PATCH 17/17] [android-ext] install: add a local CRX picker on
+ Android
+
+Add Install CRX to developer mode on chrome://extensions. Use the Android file picker, standard CRX verification and an interactive permission prompt.
+
+Verified with chrome_public_apk, Java static analysis, and a local uBlock Origin install on PLK110.
+---
+ chrome/app/extensions_strings.grdp            |   3 +
+ .../developer_private_functions.cc            | 142 ++++++++++++++++++
+ .../developer_private_functions.h             |  30 ++++
+ .../browser/resources/extensions/service.ts   |   4 +
+ .../resources/extensions/toolbar.html.ts      |   5 +
+ .../browser/resources/extensions/toolbar.ts   |  33 ++++
+ .../ui/webui/extensions/extensions_ui.cc      |   2 +
+ .../common/extensions/api/_api_features.json  |   9 +-
+ .../extensions/api/developer_private.webidl   |   3 +
+ .../data/webui/extensions/test_service.ts     |   6 +
+ .../extension_function_histogram_value.h      |   1 +
+ .../histograms/metadata/extensions/enums.xml  |   1 +
+ .../definitions/developer_private.d.ts        |   1 +
+ 13 files changed, 239 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+index 91b7974352..053517d588 100644
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -568,6 +568,9 @@
+   <message name="IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE" desc="Text displayed in a toast popup message when extension has been loaded.">
+     Extension loaded
+   </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_INSTALL_CRX" desc="The text displayed in the Extensions developer toolbar button to install a local CRX file.">
++    Install CRX
++  </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_PACK" desc="The text displayed in the toolbar to pack an extension directory.">
+     Pack extension
+   </message>
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index e66e2aa842..3ab3a20558 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/extensions/devtools_util.h"
+ #include "chrome/browser/extensions/extension_commands_global_registry.h"
+ #include "chrome/browser/extensions/extension_management.h"
++#include "chrome/browser/extensions/extension_install_prompt.h"
+ #include "chrome/browser/extensions/extension_service.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/extension_ui_util.h"
+@@ -80,6 +81,7 @@
+ #include "extensions/common/manifest_handlers/background_info.h"
+ #include "extensions/common/manifest_handlers/options_page_info.h"
+ #include "extensions/common/permissions/permissions_data.h"
++#include "extensions/common/verifier_formats.h"
+ #include "net/base/filename_util.h"
+ #include "third_party/re2/src/re2/re2.h"
+ #include "ui/base/clipboard/file_info.h"
+@@ -1115,6 +1117,146 @@ DeveloperPrivateInstallDroppedFileFunction::Run() {
+   return RespondNow(NoArguments());
+ }
+ 
++DeveloperPrivateInstallLocalCrxFunction::
++    DeveloperPrivateInstallLocalCrxFunction() = default;
++
++DeveloperPrivateInstallLocalCrxFunction::
++    ~DeveloperPrivateInstallLocalCrxFunction() {
++  if (select_file_dialog_) {
++    select_file_dialog_->ListenerDestroyed();
++  }
++}
++
++ExtensionFunction::ResponseAction
++DeveloperPrivateInstallLocalCrxFunction::Run() {
++  if (!user_gesture()) {
++    return RespondNow(Error(kRequiresUserGestureError));
++  }
++
++  Profile* profile = Profile::FromBrowserContext(browser_context());
++  if (!profile || !profile->IsRegularProfile()) {
++    return RespondNow(
++        Error("A regular profile is required to install CRX files."));
++  }
++  if (supervised_user::AreExtensionsPermissionsEnabled(profile)) {
++    return RespondNow(Error("Child account users cannot install CRX files."));
++  }
++  if (!profile->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode)) {
++    return RespondNow(Error("Must be in developer mode to install CRX files."));
++  }
++  if (ExtensionManagementFactory::GetForBrowserContext(browser_context())
++          ->BlocklistedByDefault()) {
++    return RespondNow(Error("Extension installation is blocked by policy."));
++  }
++
++  content::WebContents* web_contents = GetSenderWebContents();
++  if (!web_contents) {
++    return RespondNow(Error(kCouldNotFindWebContentsError));
++  }
++
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++  if (!select_file_dialog_) {
++    return RespondNow(Error(kCouldNotShowSelectFileDialogError));
++  }
++
++  ui::SelectFileDialog::FileTypeInfo file_type_info;
++  // SAF providers do not consistently report CRX MIME types. Let the picker
++  // display its normal file sources and validate the selected display name.
++  file_type_info.include_all_files = true;
++  const gfx::NativeWindow owning_window =
++      platform_util::GetTopLevel(web_contents->GetNativeView());
++#if BUILDFLAG(IS_ANDROID)
++  // Use ACTION_OPEN_DOCUMENT so the returned content URI grants read access.
++  select_file_dialog_->SetOpenWritable(true);
++#endif
++  AddRef();  // Balanced by FileSelected() or FileSelectionCanceled().
++  select_file_dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_FILE,
++                                  std::u16string(), base::FilePath(),
++                                  &file_type_info, 0,
++                                  base::FilePath::StringType(), owning_window);
++  return did_respond() ? AlreadyResponded() : RespondLater();
++}
++
++void DeveloperPrivateInstallLocalCrxFunction::FileSelected(
++    const ui::SelectedFileInfo& file,
++    int index) {
++  select_file_dialog_->ListenerDestroyed();
++
++  if (!browser_context()) {
++    Finish(Error("The profile is no longer available."));
++    return;
++  }
++  Profile* profile = Profile::FromBrowserContext(browser_context());
++  if (!profile || !profile->IsRegularProfile()) {
++    Finish(Error("A regular profile is required to install CRX files."));
++    return;
++  }
++  if (supervised_user::AreExtensionsPermissionsEnabled(profile)) {
++    Finish(Error("Child account users cannot install CRX files."));
++    return;
++  }
++  if (!profile->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode)) {
++    Finish(Error("Must be in developer mode to install CRX files."));
++    return;
++  }
++  if (ExtensionManagementFactory::GetForBrowserContext(browser_context())
++          ->BlocklistedByDefault()) {
++    Finish(Error("Extension installation is blocked by policy."));
++    return;
++  }
++  content::WebContents* web_contents = GetSenderWebContents();
++  if (!web_contents) {
++    Finish(Error(kCouldNotFindWebContentsError));
++    return;
++  }
++
++  const base::FilePath display_name =
++      file.display_name.empty() ? file.file_path.BaseName()
++                                : base::FilePath(file.display_name);
++  if (file.path().empty() ||
++      !display_name.MatchesExtension(FILE_PATH_LITERAL(".crx"))) {
++    Finish(Error("The selected file must have a .crx extension."));
++    return;
++  }
++
++  scoped_refptr<CrxInstaller> installer = CrxInstaller::Create(
++      browser_context(),
++      std::make_unique<ExtensionInstallPrompt>(
++          web_contents, std::make_unique<InstallPromptData>(
++                            InstallPromptData::UNSET_PROMPT_TYPE)));
++  installer->set_delete_source(false);
++  installer->set_error_on_unsupported_requirements(true);
++  installer->AddInstallerCallback(base::BindOnce(
++      &DeveloperPrivateInstallLocalCrxFunction::OnInstallComplete,
++      base::RetainedRef(this)));
++  installer->InstallCrxFile(
++      CRXFileInfo(file.path(), GetExternalVerifierFormat()));
++  Release();  // Balance the reference held while the file picker was open.
++}
++
++void DeveloperPrivateInstallLocalCrxFunction::FileSelectionCanceled() {
++  select_file_dialog_->ListenerDestroyed();
++  Finish(NoArguments());
++}
++
++void DeveloperPrivateInstallLocalCrxFunction::OnInstallComplete(
++    const std::optional<CrxInstallError>& install_error) {
++  if (!install_error ||
++      install_error->detail() == CrxInstallErrorDetail::USER_CANCELED ||
++      install_error->detail() == CrxInstallErrorDetail::USER_ABORTED) {
++    Respond(NoArguments());
++    return;
++  }
++  Respond(Error(base::UTF16ToUTF8(install_error->message())));
++}
++
++void DeveloperPrivateInstallLocalCrxFunction::Finish(
++    ResponseValue response_value) {
++  Respond(std::move(response_value));
++  Release();
++}
++
+ DeveloperPrivateNotifyDragInstallInProgressFunction::
+     DeveloperPrivateNotifyDragInstallInProgressFunction() = default;
+ DeveloperPrivateNotifyDragInstallInProgressFunction::
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index 187c9cf3cf..5a10b1d57e 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -15,6 +15,7 @@
+ #include "chrome/common/extensions/api/developer_private.h"
+ #include "extensions/browser/extension_creator.h"
+ #include "extensions/browser/extension_function.h"
++#include "extensions/browser/install/crx_install_error.h"
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/load_error_reporter.h"
+ #include "extensions/browser/webstore_install_result.h"
+@@ -392,6 +393,35 @@ class DeveloperPrivateInstallDroppedFileFunction
+   ResponseAction Run() override;
+ };
+ 
++class DeveloperPrivateInstallLocalCrxFunction
++    : public DeveloperPrivateAPIFunction,
++      public ui::SelectFileDialog::Listener {
++ public:
++  DECLARE_EXTENSION_FUNCTION("developerPrivate.installLocalCrx",
++                             DEVELOPERPRIVATE_INSTALLLOCALCRX)
++
++  DeveloperPrivateInstallLocalCrxFunction();
++
++  DeveloperPrivateInstallLocalCrxFunction(
++      const DeveloperPrivateInstallLocalCrxFunction&) = delete;
++  DeveloperPrivateInstallLocalCrxFunction& operator=(
++      const DeveloperPrivateInstallLocalCrxFunction&) = delete;
++
++  // ui::SelectFileDialog::Listener:
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
++
++ private:
++  ~DeveloperPrivateInstallLocalCrxFunction() override;
++  ResponseAction Run() override;
++
++  void OnInstallComplete(
++      const std::optional<CrxInstallError>& install_error);
++  void Finish(ResponseValue response_value);
++
++  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
++};
++
+ class DeveloperPrivateNotifyDragInstallInProgressFunction
+     : public DeveloperPrivateAPIFunction {
+  public:
+diff --git a/chrome/browser/resources/extensions/service.ts b/chrome/browser/resources/extensions/service.ts
+index b70ac01c6a..837fb2fe0f 100644
+--- a/chrome/browser/resources/extensions/service.ts
++++ b/chrome/browser/resources/extensions/service.ts
+@@ -398,6 +398,10 @@ export class Service implements ServiceInterface {
+     return this.loadUnpackedHelper_();
+   }
+ 
++  installLocalCrx(): Promise<void> {
++    return chrome.developerPrivate.installLocalCrx();
++  }
++
+   retryLoadUnpacked(retryGuid?: string): Promise<boolean> {
+     // Attempt to load an unpacked extension, optionally as another attempt at
+     // a previously-specified load.
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index f2de5b086d..7b2df4318a 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -45,6 +45,11 @@ ${this.showPackDialog_ ? html`
+         @click="${this.onLoadUnpackedClick_}">
+       $i18n{toolbarLoadUnpacked}
+     </cr-button>
++    <cr-button ?hidden="${!this.shouldShowInstallCrx_()}" id="installCrx"
++        ?disabled="${this.isInstallingCrx_}"
++        @click="${this.onInstallCrxClick_}">
++      $i18n{toolbarInstallCrx}
++    </cr-button>
+     <cr-button id="packExtensions" @click="${this.onPackClick_}">
+       $i18n{toolbarPack}
+     </cr-button>
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index 178a09a2e5..9ea76a6d26 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -12,6 +12,7 @@ import {getToastManager} from 'chrome://resources/cr_elements/cr_toast/cr_toast_
+ import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+ import type {CrToolbarElement} from 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
++import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+ import {listenOnce} from 'chrome://resources/js/util.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+@@ -29,6 +30,9 @@ export interface ToolbarDelegate {
+   /** Opens the dialog to load unpacked extensions. */
+   loadUnpacked(): Promise<boolean>;
+ 
++  /** Opens the dialog to install a local CRX file. */
++  installLocalCrx(): Promise<void>;
++
+   /** Updates all extensions. */
+   updateAllExtensions(extensions: chrome.developerPrivate.ExtensionInfo[]):
+       Promise<void>;
+@@ -39,6 +43,9 @@ class DummyToolbarDelegate {
+   loadUnpacked() {
+     return Promise.resolve(true);
+   }
++  installLocalCrx() {
++    return Promise.resolve();
++  }
+   updateAllExtensions(_extensions: chrome.developerPrivate.ExtensionInfo[]) {
+     return Promise.resolve();
+   }
+@@ -49,6 +56,7 @@ export interface ExtensionsToolbarElement {
+     devDrawer: HTMLElement,
+     devMode: CrToggleElement,
+     loadUnpacked: HTMLElement,
++    installCrx: HTMLElement,
+     packExtensions: HTMLElement,
+     toolbar: CrToolbarElement,
+     updateNow: HTMLElement,
+@@ -97,6 +105,11 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+        * Prevents initiating update while update is in progress.
+        */
+       isUpdating_: {type: Boolean},
++
++      /**
++       * Prevents opening another local CRX picker while installation is active.
++       */
++      isInstallingCrx_: {type: Boolean},
+     };
+   }
+ 
+@@ -112,6 +125,7 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+   protected accessor expanded_: boolean = false;
+   protected accessor showPackDialog_: boolean = false;
+   private accessor isUpdating_: boolean = false;
++  protected accessor isInstallingCrx_: boolean = false;
+ 
+   override firstUpdated(changedProperties: PropertyValues<this>) {
+     super.firstUpdated(changedProperties);
+@@ -199,6 +213,25 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+     this.showPackDialog_ = true;
+   }
+ 
++  protected async onInstallCrxClick_() {
++    if (this.isInstallingCrx_) {
++      return;
++    }
++
++    this.isInstallingCrx_ = true;
++    try {
++      await this.delegate.installLocalCrx();
++    } catch (error) {
++      this.fire('load-error', error);
++    } finally {
++      this.isInstallingCrx_ = false;
++    }
++  }
++
++  protected shouldShowInstallCrx_(): boolean {
++    return loadTimeData.getBoolean('isAndroid');
++  }
++
+   protected onPackDialogClose_() {
+     this.showPackDialog_ = false;
+     this.$.packExtensions.focus();
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 453c88c973..1a8fe0dcad 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -397,6 +397,7 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+       {"toolbarDevMode", IDS_EXTENSIONS_DEVELOPER_MODE},
+       {"toolbarLoadUnpacked", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED},
+       {"toolbarLoadUnpackedDone", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE},
++      {"toolbarInstallCrx", IDS_EXTENSIONS_TOOLBAR_INSTALL_CRX},
+       {"toolbarPack", IDS_EXTENSIONS_TOOLBAR_PACK},
+       {"toolbarUpdateNow", IDS_EXTENSIONS_TOOLBAR_UPDATE_NOW},
+       {"toolbarUpdateNowTooltip", IDS_EXTENSIONS_TOOLBAR_UPDATE_NOW_TOOLTIP},
+@@ -486,6 +487,7 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+       "hostPermissionsLearnMoreLink",
+       extension_permissions_constants::kRuntimeHostPermissionsHelpURL);
+   source->AddBoolean(kInDevModeKey, in_dev_mode);
++  source->AddBoolean("isAndroid", BUILDFLAG(IS_ANDROID));
+   source->AddBoolean(
+       "enableExtensionsPinnedByDefault",
+       base::FeatureList::IsEnabled(features::kExtensionsPinnedByDefault));
+diff --git a/chrome/common/extensions/api/_api_features.json b/chrome/common/extensions/api/_api_features.json
+index e80973400f..7ce8f35042 100644
+--- a/chrome/common/extensions/api/_api_features.json
++++ b/chrome/common/extensions/api/_api_features.json
+@@ -333,8 +333,15 @@
+   }, {
+     "channel": "stable",
+     "contexts": ["webui"],
+-    "matches": ["chrome://extensions/*"]
++    "matches": ["chrome://extensions/*"],
++    "default_parent": true
+   }],
++  "developerPrivate.installLocalCrx": {
++    "channel": "stable",
++    "contexts": ["webui"],
++    "matches": ["chrome://extensions/*"],
++    "platforms": ["desktop_android"]
++  },
+   // All devtools APIs are implemented by hand, so don't compile them.
+   "devtools.inspectedWindow": {
+     "nocompile": true,
+diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
+index 7969e26c3b..6b9e830abe 100644
+--- a/chrome/common/extensions/api/developer_private.webidl
++++ b/chrome/common/extensions/api/developer_private.webidl
+@@ -674,6 +674,9 @@ interface DeveloperPrivate {
+   // page.
+   static Promise<undefined> installDroppedFile();
+ 
++  // Opens a picker to install a user-selected CRX file.
++  static Promise<undefined> installLocalCrx();
++
+   // Notifies the browser that a user began a drag in order to install an
+   // extension.
+   static undefined notifyDragInstallInProgress();
+diff --git a/chrome/test/data/webui/extensions/test_service.ts b/chrome/test/data/webui/extensions/test_service.ts
+index dc3cc188a7..c56fffb9cd 100644
+--- a/chrome/test/data/webui/extensions/test_service.ts
++++ b/chrome/test/data/webui/extensions/test_service.ts
+@@ -49,6 +49,7 @@ export class TestService extends TestBrowserProxy implements ServiceInterface {
+       'getUserSiteSettingsChangedTarget',
+       'inspectItemView',
+       'installDroppedFile',
++      'installLocalCrx',
+       'loadUnpacked',
+       'loadUnpackedFromDrag',
+       'notifyDragInstallInProgress',
+@@ -224,6 +225,11 @@ export class TestService extends TestBrowserProxy implements ServiceInterface {
+     return Promise.resolve(this.loadUnpackedSuccess_);
+   }
+ 
++  installLocalCrx() {
++    this.methodCalled('installLocalCrx');
++    return Promise.resolve();
++  }
++
+   reloadItem(id: string) {
+     this.methodCalled('reloadItem', id);
+     return this.forceReloadItemError_ ? Promise.reject() : Promise.resolve();
+diff --git a/extensions/browser/extension_function_histogram_value.h b/extensions/browser/extension_function_histogram_value.h
+index f90a2d4359..05d373f899 100644
+--- a/extensions/browser/extension_function_histogram_value.h
++++ b/extensions/browser/extension_function_histogram_value.h
+@@ -2056,6 +2056,7 @@ enum HistogramValue {
+   AUTOFILLPRIVATE_PRELOADDETAILSFORUPSERTPASS = 1991,
+   EXPERIMENTALAIDATA_GETAPCSNAPSHOT = 1992,
+   EXPERIMENTALAIDATA_GETTEXTSURROUNDINGSELECTION = 1993,
++  DEVELOPERPRIVATE_INSTALLLOCALCRX = 1994,
+   // Last entry: Add new entries above, then run:
+   // tools/metrics/histograms/update_extension_histograms.py
+   ENUM_BOUNDARY
+diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
+index 4bcc6c1f81..5d67c4df62 100644
+--- a/tools/metrics/histograms/metadata/extensions/enums.xml
++++ b/tools/metrics/histograms/metadata/extensions/enums.xml
+@@ -2952,6 +2952,7 @@ Called by update_extension_histograms.py.-->
+   <int value="1991" label="AUTOFILLPRIVATE_PRELOADDETAILSFORUPSERTPASS"/>
+   <int value="1992" label="EXPERIMENTALAIDATA_GETAPCSNAPSHOT"/>
+   <int value="1993" label="EXPERIMENTALAIDATA_GETTEXTSURROUNDINGSELECTION"/>
++  <int value="1994" label="DEVELOPERPRIVATE_INSTALLLOCALCRX"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//extensions/browser/extension_function_histogram_value.h:HistogramValue) -->
+diff --git a/tools/typescript/definitions/developer_private.d.ts b/tools/typescript/definitions/developer_private.d.ts
+index 7e7fbc9ea9..ff1f92b704 100644
+--- a/tools/typescript/definitions/developer_private.d.ts
++++ b/tools/typescript/definitions/developer_private.d.ts
+@@ -455,6 +455,7 @@ declare global {
+       export function getExtensionSize(id: string): Promise<string>;
+       export function getProfileConfiguration(): Promise<ProfileInfo>;
+       export function installDroppedFile(): Promise<void>;
++      export function installLocalCrx(): Promise<void>;
+       export function loadUnpacked(options: LoadUnpackedOptions):
+           Promise<LoadError|null>;
+       export function notifyDragInstallInProgress(): void;
+-- 
+2.56.0
+

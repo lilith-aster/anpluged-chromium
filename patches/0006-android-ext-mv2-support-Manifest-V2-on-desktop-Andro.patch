@@ -1,0 +1,148 @@
+From 107d6d77ce8338d117844be4a65f72aef6cbab83 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:17 +0800
+Subject: [PATCH 06/17] [android-ext] mv2: support Manifest V2 on desktop
+ Android
+
+Keep Chromium's regular desktop deprecation behavior. Use the same Android build policy for installation, existing extensions, the management UI and the Web Store response. Include the MV2 action schemas in the Android extension build.
+
+Origin: titanium/patch.sh:93-96
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ chrome/common/extensions/api/api_sources.gni           |  7 ++-----
+ .../api/webstore_private/webstore_private_api.cc       |  9 +++++++--
+ extensions/browser/manifest_v2_handler.cc              | 10 ++++++----
+ extensions/browser/manifest_v2_util.cc                 |  9 +++++++++
+ extensions/browser/manifest_v2_util.h                  |  4 ++++
+ 5 files changed, 28 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/common/extensions/api/api_sources.gni b/chrome/common/extensions/api/api_sources.gni
+index d4d6caaa4c..921db5421c 100644
+--- a/chrome/common/extensions/api/api_sources.gni
++++ b/chrome/common/extensions/api/api_sources.gni
+@@ -60,9 +60,11 @@ if (enable_guest_view) {
+ # registration. These do not generate the strong C++ types.
+ uncompiled_sources_ = [
+   "action.json",
++  "browser_action.json",
+   "browsing_data.json",
+   "commands.json",
+   "extension.json",
++  "page_action.json",
+   "top_sites.json",
+ ]
+ 
+@@ -136,11 +138,6 @@ if (enable_extensions) {
+     schema_sources_ += [ "pdf_viewer_private.idl" ]
+   }
+ 
+-  uncompiled_sources_ += [
+-    "browser_action.json",
+-    "page_action.json",
+-  ]
+-
+   if (is_chromeos) {
+     uncompiled_sources_ += [
+       "chromeos_info_private.json",
+diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
+index 16d3f425db..7644c8d380 100644
+--- a/extensions/browser/api/webstore_private/webstore_private_api.cc
++++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
+@@ -59,6 +59,7 @@
+ #include "extensions/browser/install_approval.h"
+ #include "extensions/browser/install_prompt_data.h"
+ #include "extensions/browser/install_tracker.h"
++#include "extensions/browser/manifest_v2_util.h"
+ #include "extensions/browser/pref_names.h"
+ #include "extensions/browser/scoped_active_install.h"
+ #include "extensions/browser/supervised_user_extensions_delegate.h"
+@@ -1617,9 +1618,13 @@ WebstorePrivateGetMV2DeprecationStatusFunction::
+ 
+ ExtensionFunction::ResponseAction
+ WebstorePrivateGetMV2DeprecationStatusFunction::Run() {
++  const auto status = manifest_v2_util::IsMV2DeprecationEnforced()
++                          ? api::webstore_private::MV2DeprecationStatus::
++                                kHardDisable
++                          : api::webstore_private::MV2DeprecationStatus::
++                                kInactive;
+   return RespondNow(ArgumentList(
+-      api::webstore_private::GetMV2DeprecationStatus::Results::Create(
+-          api::webstore_private::MV2DeprecationStatus::kHardDisable)));
++      api::webstore_private::GetMV2DeprecationStatus::Results::Create(status)));
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/extensions/browser/manifest_v2_handler.cc b/extensions/browser/manifest_v2_handler.cc
+index 5841d3dfbc..7b5bf01a39 100644
+--- a/extensions/browser/manifest_v2_handler.cc
++++ b/extensions/browser/manifest_v2_handler.cc
+@@ -107,10 +107,11 @@ bool ManifestV2HandlerFactory::ServiceIsCreatedWithBrowserContext() const {
+   return true;
+ }
+ 
+-// Returns true if legacy extensions should be disabled.
++// Returns true if legacy extensions should be disabled by the MV2 policy.
+ bool ShouldDisableLegacyExtensions() {
+-  if (g_allow_mv2_for_testing) {
+-    // We allow legacy MV2 extensions for testing purposes.
++  if (g_allow_mv2_for_testing ||
++      !manifest_v2_util::IsMV2DeprecationEnforced()) {
++    // MV2 enforcement is disabled for this platform or by the test override.
+     return false;
+   }
+ 
+@@ -151,7 +152,8 @@ BrowserContextKeyedServiceFactory* ManifestV2Handler::GetFactory() {
+ }
+ 
+ bool ManifestV2Handler::IsExtensionAffected(const Extension& extension) {
+-  return manifest_v2_util::IsExtensionAffected(extension);
++  return manifest_v2_util::IsMV2DeprecationEnforced() &&
++         manifest_v2_util::IsExtensionAffected(extension);
+ }
+ 
+ bool ManifestV2Handler::ShouldBlockExtensionInstallation(
+diff --git a/extensions/browser/manifest_v2_util.cc b/extensions/browser/manifest_v2_util.cc
+index 08d7786b3b..0c4321f6d6 100644
+--- a/extensions/browser/manifest_v2_util.cc
++++ b/extensions/browser/manifest_v2_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "extensions/browser/manifest_v2_util.h"
+ 
++#include "build/android_buildflags.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/manifest.h"
+@@ -12,6 +13,14 @@ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions::manifest_v2_util {
+ 
++bool IsMV2DeprecationEnforced() {
++#if BUILDFLAG(IS_DESKTOP_ANDROID)
++  return false;
++#else
++  return true;
++#endif
++}
++
+ bool IsExtensionAffected(const Extension& extension) {
+   return IsExtensionAffected(extension.manifest_version(), extension.GetType(),
+                              extension.location());
+diff --git a/extensions/browser/manifest_v2_util.h b/extensions/browser/manifest_v2_util.h
+index e80fa90398..d6c9d79d7f 100644
+--- a/extensions/browser/manifest_v2_util.h
++++ b/extensions/browser/manifest_v2_util.h
+@@ -21,6 +21,10 @@ class Extension;
+ 
+ namespace manifest_v2_util {
+ 
++// Returns whether MV2 deprecation enforcement is active on this platform.
++// Desktop Android keeps MV2 available for the extension support port.
++bool IsMV2DeprecationEnforced();
++
+ // Returns true if the given `extension` is a manifest v2 extension that should
+ // be restricted from installation.
+ bool IsExtensionAffected(const Extension& extension);
+-- 
+2.56.0
+

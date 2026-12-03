@@ -1,0 +1,196 @@
+From 549b29f9a556a06f3881dbcc3be2fd5c4de4766b Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:18 +0800
+Subject: [PATCH 08/17] [android-ext] install: offer Android CRX approval for
+ supported external sources
+
+Permit the configured vendor origins and enabled extension initiators to reach the regular install prompt. Preserve managed source rules, download warnings and CRX verification. Require an available window and install prompt.
+
+Origin: titanium/patch.sh:98-100
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ chrome/browser/download/BUILD.gn              |  1 +
+ .../chrome_download_manager_delegate.cc       | 10 ++-
+ chrome/browser/download/download_crx_util.cc  | 73 ++++++++++++++++++-
+ chrome/browser/download/download_crx_util.h   |  7 ++
+ 4 files changed, 86 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index 6f9c54ba8b..6b72709a41 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -273,6 +273,7 @@ source_set("impl") {
+       "//chrome/browser/download/android:jni_headers",
+       "//chrome/browser/flags:flags_android",
+       "//chrome/browser/offline_pages:impl",
++      "//chrome/browser/policy:policy",
+       "//chrome/browser/permissions",
+       "//chrome/browser/ui/android/pdf:pdf_jni_headers",
+       "//chrome/browser/ui/android/tab_model",
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index ef34eed137..6e7dc8fa2b 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -1210,7 +1210,15 @@ bool ChromeDownloadManagerDelegate::ShouldOpenDownload(
+     scoped_refptr<CrxInstaller> installer(
+         download_crx_util::CreateCrxInstaller(profile_, *item));
+ 
+-    if (download_crx_util::OffStoreInstallAllowedByPrefs(profile_, *item)) {
++    // Without a live window there is no install UI to request the user's
++    // approval. Leave the downloaded CRX available for ordinary handling.
++    if (!installer) {
++      return true;
++    }
++
++    if (download_crx_util::OffStoreInstallAllowedByPrefs(profile_, *item) ||
++        download_crx_util::IsOffStoreInstallAllowedByDownloadSource(profile_,
++                                                                    *item)) {
+       installer->set_off_store_install_allow_reason(
+           CrxInstaller::OffStoreInstallAllowedBecausePref);
+     }
+diff --git a/chrome/browser/download/download_crx_util.cc b/chrome/browser/download/download_crx_util.cc
+index d6c2c8d29f..8aaed68686 100644
+--- a/chrome/browser/download/download_crx_util.cc
++++ b/chrome/browser/download/download_crx_util.cc
+@@ -23,9 +23,17 @@
+ #include "extensions/browser/install_prompt_data.h"
+ #include "extensions/browser/webstore_installer.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_urls.h"
+ #include "extensions/common/user_script.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/policy/profile_policy_connector.h"
++#include "extensions/browser/extension_registry.h"
++#endif
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -48,6 +56,22 @@ bool g_allow_offstore_install_for_testing = false;
+ // download system opens a CRX.
+ ExtensionInstallPrompt* mock_install_prompt_for_testing = nullptr;
+ 
++bool IsKnownVendorExtensionSource(const GURL& url) {
++  if (!url.SchemeIs("https")) {
++    return false;
++  }
++
++  constexpr const char* kAllowedDomains[] = {
++      "addons.opera.com", "operacdn.com", "microsoftedge.microsoft.com",
++      "edge.microsoft.com", "delivery.mp.microsoft.com"};
++  for (const char* domain : kAllowedDomains) {
++    if (url.DomainIs(domain)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ // Called to get an extension install UI object.  In tests, will return
+ // a mock if the test calls download_util::SetMockInstallPromptForTesting()
+ // to set one.
+@@ -71,17 +95,25 @@ std::unique_ptr<ExtensionInstallPrompt> CreateExtensionInstallPrompt(
+     if (!browser) {
+ #if BUILDFLAG(IS_ANDROID)
+       // TODO(crbug.com/474161414): Implement fallback if no browser is found.
+-      // Android does not have Browser implementation yet, but we are okay with
+-      // not showing an installed dialog if no window is open. The caller
+-      // handles having an empty ExtensionInstallPrompt.
++      // Without a live browser window, there is no client to request install
++      // approval from. The caller leaves the CRX for ordinary handling.
+       return nullptr;
+ #else
+       browser = CreateBrowserWindow(BrowserWindowCreateParams(
+           BrowserWindowInterface::TYPE_NORMAL, profile, true));
+ #endif
+     }
++    if (!browser) {
++      return nullptr;
++    }
+     TabListInterface* tab_list = TabListInterface::From(browser);
++    if (!tab_list || !tab_list->GetActiveTab()) {
++      return nullptr;
++    }
+     web_contents = tab_list->GetActiveTab()->GetContents();
++    if (!web_contents) {
++      return nullptr;
++    }
+   }
+   return std::make_unique<ExtensionInstallPrompt>(
+       web_contents, std::make_unique<extensions::InstallPromptData>(
+@@ -95,6 +127,34 @@ bool OffStoreInstallAllowedByPrefs(Profile* profile, const DownloadItem& item) {
+              ->IsOffstoreInstallAllowed(item.GetURL(), item.GetReferrerUrl());
+ }
+ 
++bool IsOffStoreInstallAllowedByDownloadSource(Profile* profile,
++                                              const DownloadItem& item) {
++#if BUILDFLAG(IS_ANDROID)
++  if (!profile || !profile->GetProfilePolicyConnector() ||
++      profile->GetProfilePolicyConnector()->IsManaged()) {
++    return false;
++  }
++
++  const auto& initiator = item.GetRequestInitiator();
++  if (initiator && !initiator->opaque() &&
++      initiator->scheme() == extensions::kExtensionScheme) {
++    const extensions::ExtensionRegistry* registry =
++        extensions::ExtensionRegistry::Get(profile);
++    if (registry &&
++        registry->enabled_extensions().Contains(initiator->host())) {
++      return true;
++    }
++  }
++
++  // Never use a secure referrer to authorize an insecure CRX payload.
++  return item.GetURL().SchemeIs("https") &&
++         (IsKnownVendorExtensionSource(item.GetURL()) ||
++          IsKnownVendorExtensionSource(item.GetReferrerUrl()));
++#else
++  return false;
++#endif
++}
++
+ // Tests can call this method to inject a mock ExtensionInstallPrompt
+ // to be used to confirm permissions on a downloaded CRX.
+ void SetMockInstallPromptForTesting(
+@@ -105,9 +165,14 @@ void SetMockInstallPromptForTesting(
+ scoped_refptr<extensions::CrxInstaller> CreateCrxInstaller(
+     Profile* profile,
+     const download::DownloadItem& download_item) {
++  auto install_prompt = CreateExtensionInstallPrompt(profile, download_item);
++  if (!install_prompt) {
++    return nullptr;
++  }
++
+   scoped_refptr<extensions::CrxInstaller> installer(
+       extensions::CrxInstaller::Create(
+-          profile, CreateExtensionInstallPrompt(profile, download_item),
++          profile, std::move(install_prompt),
+           WebstoreInstaller::GetAssociatedApproval(download_item)));
+ 
+   installer->set_error_on_unsupported_requirements(true);
+diff --git a/chrome/browser/download/download_crx_util.h b/chrome/browser/download/download_crx_util.h
+index aed7efd0ce..1c0ba6601e 100644
+--- a/chrome/browser/download/download_crx_util.h
++++ b/chrome/browser/download/download_crx_util.h
+@@ -50,6 +50,13 @@ std::unique_ptr<base::AutoReset<bool>> OverrideOffstoreInstallAllowedForTesting(
+ bool OffStoreInstallAllowedByPrefs(Profile* profile,
+                                    const download::DownloadItem& item);
+ 
++// Returns whether a user-initiated CRX download should reach the normal
++// extension-install approval UI based on its source. This does not affect
++// whether the download is treated as trusted by download warning UI.
++bool IsOffStoreInstallAllowedByDownloadSource(
++    Profile* profile,
++    const download::DownloadItem& item);
++
+ }  // namespace download_crx_util
+ 
+ #endif  // CHROME_BROWSER_DOWNLOAD_DOWNLOAD_CRX_UTIL_H_
+-- 
+2.56.0
+

@@ -108,6 +108,9 @@ Release-like build: add `is_official_build = true` in a separate out dir
 
 ## Verification checklist (per feature, as applicable)
 
+- On Android, open `chrome://extensions` and enable Developer mode to find
+  **Install CRX**. It opens the Android system file picker for a local signed
+  `.crx` and uses Chromium's package verification and install confirmation.
 - `gn gen` clean, target compiles, no new warnings in touched files.
 - Relevant unit tests build/run where they exist for the touched code
   (e.g. `extensions_unittests`, `chrome_junit_tests` filters).

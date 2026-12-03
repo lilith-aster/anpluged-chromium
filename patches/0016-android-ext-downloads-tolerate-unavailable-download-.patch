@@ -1,0 +1,55 @@
+From 7b178f2c2574014471d6c121552801a448e97f34 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:39:24 +0800
+Subject: [PATCH 16/17] [android-ext] downloads: tolerate unavailable download
+ directory
+
+Keep the download list available when Android cannot prepare the primary download directory. The storage summary is skipped until directory information is available.
+
+Verified with chrome_public_apk and the Downloads menu on PLK110.
+---
+ .../download/home/storage/StorageSummaryProvider.java | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/storage/StorageSummaryProvider.java b/chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/storage/StorageSummaryProvider.java
+index 9aaf4c50e8..6d8b9b1a1c 100644
+--- a/chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/storage/StorageSummaryProvider.java
++++ b/chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/storage/StorageSummaryProvider.java
+@@ -4,8 +4,6 @@
+ 
+ package org.chromium.chrome.browser.download.home.storage;
+ 
+-import static org.chromium.build.NullUtil.assumeNonNull;
+-
+ import android.content.Context;
+ 
+ import org.chromium.base.task.AsyncTask;
+@@ -82,13 +80,12 @@ public class StorageSummaryProvider implements OfflineItemFilterObserver {
+ 
+     private void computeTotalStorage() {
+         // Asynchronous task to query the default download directory option on primary storage.
+-        new AsyncTask<DirectoryOption>() {
++        new AsyncTask<@Nullable DirectoryOption>() {
+             @Override
+-            protected DirectoryOption doInBackground() {
++            protected @Nullable DirectoryOption doInBackground() {
+                 File defaultDownloadDir = DownloadDirectoryProvider.getPrimaryDownloadDirectory();
+                 if (defaultDownloadDir == null) {
+-                    assert false : "Default download directory should not be null.";
+-                    return assumeNonNull(null);
++                    return null;
+                 }
+ 
+                 DirectoryOption directoryOption =
+@@ -102,7 +99,7 @@ public class StorageSummaryProvider implements OfflineItemFilterObserver {
+             }
+ 
+             @Override
+-            protected void onPostExecute(DirectoryOption directoryOption) {
++            protected void onPostExecute(@Nullable DirectoryOption directoryOption) {
+                 mDirectoryOption = directoryOption;
+                 update();
+             }
+-- 
+2.56.0
+

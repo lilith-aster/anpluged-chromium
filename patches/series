@@ -1,0 +1,17 @@
+0001-android-ext-bundles-stage-Android-APK-extension-asse.patch
+0002-android-ext-webui-fit-extension-management-to-a-phon.patch
+0003-android-ext-toolbar-show-extension-controls-on-phone.patch
+0004-android-ext-popup-anchor-overflow-actions-and-retain.patch
+0005-android-ext-toolbar-apply-extension-menu-pin-visibil.patch
+0006-android-ext-mv2-support-Manifest-V2-on-desktop-Andro.patch
+0007-android-ext-settings-enable-extension-settings-overr.patch
+0008-android-ext-install-offer-Android-CRX-approval-for-s.patch
+0009-android-ext-store-default-to-desktop-UA-for-Chrome-W.patch
+0010-android-ext-tabs-restore-overridden-NTP-and-mixed-pr.patch
+0011-android-ext-tabs-skip-windows-without-an-available-t.patch
+0012-android-ext-process-keep-Android-extension-renderer-.patch
+0013-android-ext-process-recover-Android-extension-hosts-.patch
+0014-android-ext-task-manager-enable-Task-Manager-on-desk.patch
+0015-android-ext-devtools-open-DevTools-on-desktop-Androi.patch
+0016-android-ext-downloads-tolerate-unavailable-download-.patch
+0017-android-ext-install-add-a-local-CRX-picker-on-Androi.patch

@@ -1,0 +1,57 @@
+From 90e55e1bd4820ec3e1e9cd67c3be0caac5a84c5e Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:22 +0800
+Subject: [PATCH 14/17] [android-ext] task-manager: enable Task Manager on
+ desktop Android phones
+
+Enable the existing Task Manager feature for the desktop Android build and initialize Chrome before the activity uses native services.
+
+Origin: titanium/patch.sh:56-59
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../browser/task_manager/common/task_manager_features.cc   | 7 +++++--
+ .../browser/task_manager/ui/TaskManagerActivity.java       | 2 ++
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/task_manager/common/task_manager_features.cc b/chrome/browser/task_manager/common/task_manager_features.cc
+index f0585b04bb..8644b3ec48 100644
+--- a/chrome/browser/task_manager/common/task_manager_features.cc
++++ b/chrome/browser/task_manager/common/task_manager_features.cc
+@@ -14,9 +14,12 @@ namespace features {
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ // Enables the Task Manager on Clank.
++#if BUILDFLAG(IS_DESKTOP_ANDROID)
+ BASE_FEATURE(kTaskManagerClank,
+-             base::FEATURE_DISABLED_BY_DEFAULT
+-);
++             base::FEATURE_ENABLED_BY_DEFAULT);
++#else
++BASE_FEATURE(kTaskManagerClank, base::FEATURE_DISABLED_BY_DEFAULT);
++#endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+ 
+ // Enables the Task Manager Toolbar (chips and search) on Android.
+ BASE_FEATURE(kTaskManagerToolbar, base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java b/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
+index 7ff31d8151..6f69c4c668 100644
+--- a/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
++++ b/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
+@@ -10,6 +10,7 @@ import android.view.View;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
++import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
+ import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+ import org.chromium.ui.modelutil.PropertyModel;
+ 
+@@ -37,6 +38,7 @@ public class TaskManagerActivity extends ChromeBaseAppCompatActivity {
+ 
+     @Override
+     protected void onCreate(@Nullable Bundle savedInstanceState) {
++        ChromeBrowserInitializer.getInstance().handleSynchronousStartup();
+         super.onCreate(savedInstanceState);
+ 
+         setContentView(R.layout.task_manager_activity);
+-- 
+2.56.0
+

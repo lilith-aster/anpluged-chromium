@@ -1,0 +1,73 @@
+From af800d4ed4b633887523165b21c173d4228171e6 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:20 +0800
+Subject: [PATCH 10/17] [android-ext] tabs: restore overridden NTP and
+ mixed-profile panes
+
+Keep startup drawing from waiting for a native page when an override supplies the NTP. Restore NTP fallback URLs as browser-initiated navigation and register both panes for mixed-profile windows.
+
+Origin: titanium/patch.sh:157-159,193-195
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../chrome/browser/ChromeTabbedActivity.java         | 12 +++++++++---
+ .../browser/tabmodel/TabPersistentStoreImpl.java     |  6 ++++--
+ 2 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index eb3e5785da..14a66685a5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1291,7 +1291,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+         // TODO(crbug.com/444024982): Preserve default pane via PaneListBuilder.
+         var builder = hubProvider.getPaneListBuilder();
+         if (!IncognitoUtils.shouldOpenIncognitoAsWindow()
+-                || mSupportedProfileType == SupportedProfileType.REGULAR) {
++                || mSupportedProfileType == SupportedProfileType.REGULAR
++                || mSupportedProfileType == SupportedProfileType.MIXED) {
+             builder.registerPane(
+                     PaneId.TAB_SWITCHER,
+                     LazyOneshotSupplier.fromSupplier(() -> createTabSwitcherPane(false)));
+@@ -1299,7 +1300,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+                     PaneId.TAB_GROUPS, LazyOneshotSupplier.fromSupplier(this::createTabGroupsPane));
+         }
+         if (!IncognitoUtils.shouldOpenIncognitoAsWindow()
+-                || mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD) {
++                || mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD
++                || mSupportedProfileType == SupportedProfileType.MIXED) {
+             builder.registerPane(
+                     PaneId.INCOGNITO_TAB_SWITCHER,
+                     LazyOneshotSupplier.fromSupplier(() -> createTabSwitcherPane(true)));
+@@ -2797,8 +2799,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+                 Tab currentTab = getActivityTab();
+                 boolean isTabNtp = isTabRegularNtp(currentTab);
+                 boolean isTabWebUiNtp = UrlOverrideUtils.isWebUiNtpOverrideEnabled();
++                boolean isNtpOverrideEnabled = UrlOverrideUtils.isNtpOverrideEnabled();
+                 assumeNonNull(currentTab);
+-                if (isTabNtp && !currentTab.isNativePage() && !isTabWebUiNtp) {
++                if (isTabNtp
++                        && !currentTab.isNativePage()
++                        && !isTabWebUiNtp
++                        && !isNtpOverrideEnabled) {
+                     // This will be a NTP, but the native page hasn't been created yet. Need to wait
+                     // for this to be created before allowing the toolbar to draw. The WebUI NTP is
+                     // not a native Tab, so we don't wait for it to be created, otherwise it hangs
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
+index 65b326bc16..be713430b2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
+@@ -932,8 +932,10 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
+                 }
+             }
+             LoadUrlParams params = new LoadUrlParams(tabToRestore.url);
+-            params.setIsRendererInitiated(true);
+-            params.setInitiatorOrigin(Origin.createOpaqueOrigin());
++            if (!UrlUtilities.isNtpUrl(tabToRestore.url)) {
++                params.setIsRendererInitiated(true);
++                params.setInitiatorOrigin(Origin.createOpaqueOrigin());
++            }
+             tab =
+                     tabCreator.createNewTab(
+                             params, TabLaunchType.FROM_RESTORE, /* parent= */ null, restoredIndex);
+-- 
+2.56.0
+

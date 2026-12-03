@@ -1,0 +1,30 @@
+From 5f917d0017597b57a70bc767a6d53341da1e9a05 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:17 +0800
+Subject: [PATCH 05/17] [android-ext] toolbar: apply extension menu pin
+ visibility consistently
+
+Refresh menu-button visibility from the existing pin preference at initialization and after layout changes.
+
+Origin: titanium/patch.sh:128-130
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java    | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index 5ab7710131..99d227789a 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -463,6 +463,8 @@ public class ExtensionsToolbarCoordinatorImpl
+             mExtensionsMenuCoordinator.setMenuButtonPinned(isMenuButtonPinned());
+         }
+ 
++        updateMenuIconVisibility();
++
+         // Trigger layout and wait for the toolbar to provide us with width allocation.
+         ViewUtils.requestLayout(
+                 mContainer, "ExtensionsToolbarCoordinatorImpl.updateMenuButtonPinState()");
+-- 
+2.56.0
+

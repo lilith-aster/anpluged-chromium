@@ -1,0 +1,78 @@
+From 1031fb0f80bd562aba334f9944b9ab15a93dd63e Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:21 +0800
+Subject: [PATCH 13/17] [android-ext] process: recover Android extension hosts
+ after a late crash
+
+After normal termination handling, quietly reload the matching extension instance. Bound recovery to renderers that survived startup and defer reload so existing teardown can complete.
+
+Origin: titanium/patch.sh:141-142
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../browser/extensions/extension_service.cc   | 43 +++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/chrome/browser/extensions/extension_service.cc b/chrome/browser/extensions/extension_service.cc
+index 10fe5fdef1..5127029141 100644
+--- a/chrome/browser/extensions/extension_service.cc
++++ b/chrome/browser/extensions/extension_service.cc
+@@ -21,6 +21,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/location.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/observer_list.h"
+ #include "base/one_shot_event.h"
+@@ -813,6 +814,48 @@ void ExtensionService::OnExtensionHostRenderProcessGone(
+       FROM_HERE, base::BindOnce(&ExtensionRegistrar::TerminateExtension,
+                                 extension_registrar_->GetWeakPtr(),
+                                 extension_host->extension_id()));
++
++#if BUILDFLAG(IS_ANDROID)
++  scoped_refptr<const Extension> crashed_extension =
++      extension_host->extension();
++  content::RenderProcessHost* process = extension_host->render_process_host();
++  if (!crashed_extension || !process) {
++    return;
++  }
++
++  const base::TimeTicks process_launch_time =
++      process->GetProcessLaunchedTime();
++  // Avoid automatic reload loops when an extension renderer repeatedly crashes
++  // soon after launch.
++  if (process_launch_time.is_null() ||
++      base::TimeTicks::Now() - process_launch_time < base::Minutes(1)) {
++    return;
++  }
++
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<ExtensionService> service,
++             scoped_refptr<const Extension> crashed_extension) {
++            if (!service || !service->registry_ ||
++                !service->extension_registrar_ || !g_browser_process ||
++                g_browser_process->IsShuttingDown()) {
++              return;
++            }
++
++            // A replaced, unloaded, or manually re-enabled extension must not
++            // be reloaded on behalf of the crashed instance.
++            if (service->registry_->terminated_extensions().GetByID(
++                    crashed_extension->id()) != crashed_extension.get()) {
++              return;
++            }
++
++            service->extension_registrar_->ReloadExtensionWithQuietFailure(
++                crashed_extension->id());
++          },
++          weak_ptr_factory_.GetWeakPtr(), std::move(crashed_extension)),
++      base::Seconds(3));
++#endif  // BUILDFLAG(IS_ANDROID)
+ }
+ 
+ void ExtensionService::OnRenderProcessHostCreated(
+-- 
+2.56.0
+

@@ -1,0 +1,102 @@
+From 613a8923843cfcb4c012da965a6420cf40de2813 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:18 +0800
+Subject: [PATCH 07/17] [android-ext] settings: enable extension settings
+ overrides on desktop Android
+
+The Android extension build has search and startup preference services, but the manifest feature and SettingsOverrides registration were gated to desktop. Enable the shared API wiring and keep render-engine security conditions.
+
+Origin: titanium/patch.sh:144-147
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ chrome/browser/extensions/api/BUILD.gn                        | 2 +-
+ .../api/api_browser_context_keyed_service_factories.cc        | 4 ++--
+ chrome/browser/extensions/api/settings_overrides/BUILD.gn     | 2 +-
+ chrome/common/extensions/api/_manifest_features.json          | 2 +-
+ 4 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/BUILD.gn b/chrome/browser/extensions/api/BUILD.gn
+index 9245c228a7..8802edfc63 100644
+--- a/chrome/browser/extensions/api/BUILD.gn
++++ b/chrome/browser/extensions/api/BUILD.gn
+@@ -52,6 +52,7 @@ group("api_implementations") {
+     "//chrome/browser/extensions/api/reading_list",
+     "//chrome/browser/extensions/api/runtime",
+     "//chrome/browser/extensions/api/search",
++    "//chrome/browser/extensions/api/settings_overrides",
+     "//chrome/browser/extensions/api/side_panel",
+     "//chrome/browser/extensions/api/tab_capture",
+     "//chrome/browser/extensions/api/tab_groups",
+@@ -77,7 +78,6 @@ group("api_implementations") {
+       "//chrome/browser/extensions/api/passwords_private",
+       "//chrome/browser/extensions/api/resources_private",
+       "//chrome/browser/extensions/api/safe_browsing_private",
+-      "//chrome/browser/extensions/api/settings_overrides",
+       "//chrome/browser/extensions/api/webrtc_desktop_capture_private",
+     ]
+ 
+diff --git a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+index 9758702292..f0dcac5c9e 100644
+--- a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
++++ b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/extensions/api/processes/processes_api.h"
+ #include "chrome/browser/extensions/api/reading_list/reading_list_event_router_factory.h"
+ #include "chrome/browser/extensions/api/sessions/sessions_api.h"
++#include "chrome/browser/extensions/api/settings_overrides/settings_overrides_api.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+ #include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
+ #include "chrome/browser/extensions/api/tab_groups/tab_groups_event_router_factory.h"
+@@ -43,7 +44,6 @@
+ #include "chrome/browser/extensions/api/networking_private/networking_private_ui_delegate_factory_impl.h"
+ #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate_factory.h"
+ #include "chrome/browser/extensions/api/passwords_private/passwords_private_event_router_factory.h"
+-#include "chrome/browser/extensions/api/settings_overrides/settings_overrides_api.h"
+ #include "chrome/browser/extensions/api/settings_private/settings_private_event_router_factory.h"
+ #include "components/safe_browsing/buildflags.h"
+ #include "extensions/browser/api/networking_private/networking_private_delegate_factory.h"
+@@ -101,6 +101,7 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
+   extensions::ProcessesAPI::GetFactoryInstance();
+   extensions::ReadingListEventRouterFactory::GetInstance();
+   extensions::SessionsAPI::GetFactoryInstance();
++  extensions::SettingsOverridesAPI::GetFactoryInstance();
+   extensions::SidePanelService::GetFactoryInstance();
+   extensions::TabCaptureRegistry::GetFactoryInstance();
+   extensions::TabGroupsEventRouterFactory::GetInstance();
+@@ -139,7 +140,6 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
+   extensions::SafeBrowsingPrivateEventRouterFactory::GetInstance();
+ #endif
+   extensions::SettingsPrivateEventRouterFactory::GetInstance();
+-  extensions::SettingsOverridesAPI::GetFactoryInstance();
+ #if BUILDFLAG(IS_CHROMEOS)
+   extensions::TerminalPrivateAPI::GetFactoryInstance();
+   extensions::VerifyTrustApiService::GetFactoryInstance();
+diff --git a/chrome/browser/extensions/api/settings_overrides/BUILD.gn b/chrome/browser/extensions/api/settings_overrides/BUILD.gn
+index 140528be23..31a8f3f19d 100644
+--- a/chrome/browser/extensions/api/settings_overrides/BUILD.gn
++++ b/chrome/browser/extensions/api/settings_overrides/BUILD.gn
+@@ -4,7 +4,7 @@
+ 
+ import("//extensions/buildflags/buildflags.gni")
+ 
+-assert(enable_extensions)
++assert(enable_extensions_core)
+ 
+ source_set("settings_overrides") {
+   sources = [
+diff --git a/chrome/common/extensions/api/_manifest_features.json b/chrome/common/extensions/api/_manifest_features.json
+index 845a7f6955..aea4ff9583 100644
+--- a/chrome/common/extensions/api/_manifest_features.json
++++ b/chrome/common/extensions/api/_manifest_features.json
+@@ -18,7 +18,7 @@
+   "chrome_settings_overrides": {
+     "channel": "stable",
+     "extension_types": ["extension"],
+-    "platforms": ["win", "mac"]
++    "platforms": ["win", "mac", "desktop_android"]
+   },
+   "minimum_chrome_version": {
+     "channel": "stable",
+-- 
+2.56.0
+

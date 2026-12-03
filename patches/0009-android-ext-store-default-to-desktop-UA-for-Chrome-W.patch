@@ -1,0 +1,96 @@
+From 060cd0ba2627299f0ae27de88b80dacab71dccae Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:19 +0800
+Subject: [PATCH 09/17] [android-ext] store: default to desktop UA for Chrome
+ Web Store on Android
+
+Prefer the desktop store UI while honoring explicit site settings and managed preferences.
+
+Origin: titanium/patch.sh:101
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../browser/ui/android/desktop_site/BUILD.gn  |  1 +
+ .../desktop_site/DesktopSiteUtils.java        | 34 +++++++++++++++++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/chrome/browser/ui/android/desktop_site/BUILD.gn b/chrome/browser/ui/android/desktop_site/BUILD.gn
+index a2158978a6..2348743663 100644
+--- a/chrome/browser/ui/android/desktop_site/BUILD.gn
++++ b/chrome/browser/ui/android/desktop_site/BUILD.gn
+@@ -12,6 +12,7 @@ android_library("java") {
+     "//base:base_java",
+     "//base:base_shared_preferences_java",
+     "//base:tristate_java",
++    "//build/android:build_java",
+     "//chrome/browser/flags:java",
+     "//chrome/browser/preferences:java",
+     "//chrome/browser/profiles/android:java",
+diff --git a/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java b/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
+index 028311d52e..7e863f8597 100644
+--- a/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
++++ b/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
+@@ -20,6 +20,7 @@ import org.chromium.base.SysUtils;
+ import org.chromium.base.TriState;
+ import org.chromium.base.TriStateUtils;
+ import org.chromium.base.shared_preferences.SharedPreferencesManager;
++import org.chromium.build.BuildConfig;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+@@ -50,6 +51,9 @@ import java.util.Set;
+ @NullMarked
+ public class DesktopSiteUtils {
+     private static final String SITE_WILDCARD = "*";
++    private static final GURL CHROME_WEB_STORE_URL =
++            new GURL("https://chromewebstore.google.com");
++    private static final String CHROME_WEB_STORE_PATTERN = "[*.]chromewebstore.google.com";
+     // Global defaults experiment constants.
+     private static @Nullable DisplayMetrics sDisplayMetrics;
+     @VisibleForTesting static @TriState int sDesktopUAAllowedOnExternalDisplayForOem;
+@@ -192,6 +196,8 @@ public class DesktopSiteUtils {
+      * @param profile The current {@link Profile}.
+      */
+     public static void maybeDefaultEnableWindowSetting(Activity activity, Profile profile) {
++        maybeDefaultEnableChromeWebStore(profile);
++
+         int smallestScreenWidthDp = DisplayUtil.getCurrentSmallestScreenWidth(activity);
+         boolean isOnExternalDisplay = isOnExternalDisplay(activity);
+         if (isOnExternalDisplay
+@@ -206,6 +212,34 @@ public class DesktopSiteUtils {
+         }
+     }
+ 
++    private static void maybeDefaultEnableChromeWebStore(Profile profile) {
++        if (!BuildConfig.IS_DESKTOP_ANDROID) return;
++
++        @ContentSettingsType.EnumType
++        int contentSettingType = ContentSettingsType.REQUEST_DESKTOP_SITE;
++        if (WebsitePreferenceBridge.isContentSettingManaged(profile, contentSettingType)
++                || !WebsitePreferenceBridge.isContentSettingGlobal(
++                        profile,
++                        contentSettingType,
++                        CHROME_WEB_STORE_URL,
++                        CHROME_WEB_STORE_URL)
++                || WebsitePreferenceBridge.getContentSetting(
++                                profile,
++                                contentSettingType,
++                                CHROME_WEB_STORE_URL,
++                                CHROME_WEB_STORE_URL)
++                        != ContentSetting.BLOCK) {
++            return;
++        }
++
++        WebsitePreferenceBridge.setContentSettingCustomScope(
++                profile,
++                contentSettingType,
++                CHROME_WEB_STORE_PATTERN,
++                SITE_WILDCARD,
++                ContentSetting.ALLOW);
++    }
++
+     /**
+      * Determines whether the desktop site should be overridden for the current URL.
+      *
+-- 
+2.56.0
+

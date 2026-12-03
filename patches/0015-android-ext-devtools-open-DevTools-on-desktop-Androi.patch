@@ -1,0 +1,183 @@
+From d2e09c3da7cdb6c2775ebbfafe7241c00debc8ed Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:22 +0800
+Subject: [PATCH 15/17] [android-ext] devtools: open DevTools on desktop
+ Android phones and retain its profile
+
+Honor the existing feature and policy checks on phones. Select the model for the frontend's original native browser context and verify that context again when attaching.
+
+Origin: titanium/patch.sh:61-75
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../browser/devtools/DevToolsActivity.java    | 68 ++++++++++++++++---
+ .../devtools/DevToolsIntentDataProvider.java  |  8 +++
+ .../devtools/DevToolsWindowAndroid.java       |  4 +-
+ 3 files changed, 70 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsActivity.java
+index 20de203ce2..7e3742b735 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsActivity.java
+@@ -14,12 +14,16 @@ import androidx.browser.customtabs.CustomTabsIntent;
+ import org.jni_zero.CalledByNative;
+ 
+ import org.chromium.base.ContextUtils;
++import org.chromium.base.supplier.OneshotSupplier;
++import org.chromium.base.supplier.OneshotSupplierImpl;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics;
+ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+ import org.chromium.chrome.browser.customtabs.BaseCustomTabActivity;
++import org.chromium.chrome.browser.flags.CustomTabProfileType;
+ import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileProvider;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tabmodel.TabClosureParams;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
+@@ -31,6 +35,8 @@ import org.chromium.content_public.browser.WebContents;
+ public class DevToolsActivity extends BaseCustomTabActivity {
+     private static final String WEB_CONTENTS_KEY =
+             "org.chromium.chrome.browser.devtools.DevTools.WebContents";
++    static final String IS_INCOGNITO_KEY =
++            "org.chromium.chrome.browser.devtools.DevTools.Incognito";
+ 
+     @CalledByNative
+     /** Launches the DevTools activity for the given DevTools frontend. */
+@@ -43,10 +49,45 @@ public class DevToolsActivity extends BaseCustomTabActivity {
+                         | Intent.FLAG_ACTIVITY_NEW_TASK
+                         | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+         intent.putExtra(DevToolsActivity.WEB_CONTENTS_KEY, webContents);
++        Profile profile = Profile.fromWebContents(webContents);
++        intent.putExtra(IS_INCOGNITO_KEY, profile != null && profile.isOffTheRecord());
+ 
+         context.startActivity(intent);
+     }
+ 
++    @Override
++    protected OneshotSupplier<ProfileProvider> createProfileProvider() {
++        WebContents webContents = getDevToolsWebContents(getIntent());
++        Profile devToolsProfile = Profile.fromWebContents(webContents);
++        if (devToolsProfile == null) {
++            return super.createProfileProvider();
++        }
++
++        Profile originalProfile = devToolsProfile.getOriginalProfile();
++        OneshotSupplierImpl<ProfileProvider> supplier = new OneshotSupplierImpl<>();
++        supplier.set(
++                new ProfileProvider() {
++                    @Override
++                    public Profile getOriginalProfile() {
++                        return originalProfile;
++                    }
++
++                    @Override
++                    public @Nullable Profile getOffTheRecordProfile(boolean createIfNeeded) {
++                        if (devToolsProfile.isOffTheRecord()) {
++                            return devToolsProfile;
++                        }
++                        return originalProfile.getPrimaryOtrProfile(createIfNeeded);
++                    }
++                });
++        return supplier;
++    }
++
++    private static @Nullable WebContents getDevToolsWebContents(Intent intent) {
++        intent.setExtrasClassLoader(WebContents.class.getClassLoader());
++        return intent.getParcelableExtra(WEB_CONTENTS_KEY);
++    }
++
+     @Override
+     protected @Nullable BrowserServicesIntentDataProvider buildIntentDataProvider(
+             Intent intent, @CustomTabsIntent.ColorScheme int colorScheme) {
+@@ -67,21 +108,30 @@ public class DevToolsActivity extends BaseCustomTabActivity {
+     public void finishNativeInitialization() {
+         super.finishNativeInitialization();
+ 
+-        TabModel tabModel = getTabModelSelector().getModel(false);
++        TabModel tabModel =
++                getTabModelSelector()
++                        .getModel(
++                                assumeNonNull(getIntentDataProvider()).getCustomTabMode()
++                                        == CustomTabProfileType.INCOGNITO);
+         Tab existingTab = assumeNonNull(tabModel.getCurrentTabSupplier().get());
+ 
+         // Attach the given DevTools frontend web contents to the browser window.
+-        Intent intent = getIntent();
+-        intent.setExtrasClassLoader(WebContents.class.getClassLoader());
+-        WebContents webContents = intent.getParcelableExtra(WEB_CONTENTS_KEY);
++        WebContents webContents = getDevToolsWebContents(getIntent());
+         ChromeAndroidTask task = getChromeAndroidTaskSupplier().get();
+         Profile profile = tabModel.getProfile();
+-        // NOTE: If this condition is not met, this activity brifly shows up, but quickly disappears
+-        // because there is no tab in the tab model after the closerTabs() call below.
+-        if (webContents != null && task != null && profile != null) {
+-            DevToolsWindowAndroid.attachToBrowser(
+-                    webContents, task.getOrCreateNativeBrowserWindow(profile));
++        Profile frontendProfile = Profile.fromWebContents(webContents);
++        if (webContents == null
++                || task == null
++                || profile == null
++                || frontendProfile == null
++                || profile.getNativeBrowserContextPointer()
++                        != frontendProfile.getNativeBrowserContextPointer()) {
++            // Do not attach a frontend to a window using a different browser context.
++            finishAndRemoveTask();
++            return;
+         }
++        DevToolsWindowAndroid.attachToBrowser(
++                webContents, task.getOrCreateNativeBrowserWindow(profile));
+ 
+         // Remove the existing blank page tab.
+         tabModel.getTabRemover().closeTabs(TabClosureParams.closeTab(existingTab).build(), false);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsIntentDataProvider.java b/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsIntentDataProvider.java
+index 6b03859660..b3e709f03c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsIntentDataProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/devtools/DevToolsIntentDataProvider.java
+@@ -12,6 +12,7 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+ import org.chromium.chrome.browser.browserservices.intents.ColorProvider;
+ import org.chromium.chrome.browser.flags.ActivityType;
++import org.chromium.chrome.browser.flags.CustomTabProfileType;
+ 
+ /** BrowserServicesIntentDataProvider implementation for DevTools. */
+ @NullMarked
+@@ -60,6 +61,13 @@ public class DevToolsIntentDataProvider extends BrowserServicesIntentDataProvide
+         return ActivityType.DEV_TOOLS;
+     }
+ 
++    @Override
++    public @CustomTabProfileType int getCustomTabMode() {
++        return mIntent.getBooleanExtra(DevToolsActivity.IS_INCOGNITO_KEY, false)
++                ? CustomTabProfileType.INCOGNITO
++                : CustomTabProfileType.REGULAR;
++    }
++
+     @Override
+     public Intent getIntent() {
+         return mIntent;
+diff --git a/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java b/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
+index e1c0cdadf5..4c70801feb 100644
+--- a/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
++++ b/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
+@@ -9,6 +9,7 @@ import android.content.Context;
+ import org.jni_zero.JniPtr;
+ import org.jni_zero.NativeMethods;
+ 
++import org.chromium.build.BuildConfig;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.profiles.Profile;
+@@ -27,7 +28,8 @@ public class DevToolsWindowAndroid {
+ 
+     public static boolean isDevToolsAvailable(Context context) {
+         return ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_DEV_TOOLS_FRONTEND)
+-                && DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
++                && (BuildConfig.IS_DESKTOP_ANDROID
++                        || DeviceFormFactor.isNonMultiDisplayContextOnTablet(context));
+     }
+ 
+     public static boolean isDevToolsAllowedFor(
+-- 
+2.56.0
+

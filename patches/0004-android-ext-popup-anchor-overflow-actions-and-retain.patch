@@ -1,0 +1,121 @@
+From 1a14e373e0d7302786546d753da1e21c2fb91212 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 21:08:16 +0800
+Subject: [PATCH 04/17] [android-ext] popup: anchor overflow actions and retain
+ file chooser popups
+
+An overflow action may have no corresponding attached button. Anchor it to the container in that case, keep the anchored popup through file selection, and forward Android runtime permission requests to the owning window.
+
+Origin: titanium/patch.sh:115-126
+Verified: arm64 chrome_public_apk build on 158.0.8127.107 with the full series.
+---
+ .../ExtensionActionListCoordinator.java         |  5 +++++
+ .../extensions/ExtensionActionListMediator.java | 17 +++++++----------
+ .../extensions/ExtensionActionPopup.java        | 16 +++++++++++++++-
+ 3 files changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+index 348709b581..81ca1098e6 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+@@ -227,6 +227,11 @@ public class ExtensionActionListCoordinator implements Destroyable {
+     }
+ 
+     public class RecyclerViewDelegate {
++        /** Returns the RecyclerView container used to display extension actions. */
++        public View getContainerView() {
++            return mContainer;
++        }
++
+         /**
+          * Retrieves the view representing the button for a specific extension action.
+          *
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index da03f2af98..dd72f68929 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -710,14 +710,9 @@ class ExtensionActionListMediator implements Destroyable {
+         ExtensionActionPopupContents contents = state.getContents();
+         boolean inspectWithDevTools = state.isInspectWithDevTools();
+ 
+-        ListMenuButton buttonView =
+-                (ListMenuButton) mRecyclerViewDelegate.getButtonViewForId(actionId);
+-        if (buttonView == null) {
+-            contents.destroy();
+-            mActionState = new ActionState.Idle();
+-            undoPopout();
+-            return;
+-        }
++        View buttonView = mRecyclerViewDelegate.getButtonViewForId(actionId);
++        View anchorView =
++                buttonView != null ? buttonView : mRecyclerViewDelegate.getContainerView();
+ 
+         Activity activity = mWindowAndroid.getActivity().get();
+         if (activity == null) {
+@@ -730,13 +725,15 @@ class ExtensionActionListMediator implements Destroyable {
+         // the "pressed" look while loading the action popup too. For context menu {@link
+         // ListMenuButton} already handles this, but not for popup where we show the window
+         // ourselves.
+-        buttonView.setIsPressed(true);
++        if (buttonView instanceof ListMenuButton) {
++            ((ListMenuButton) buttonView).setIsPressed(true);
++        }
+ 
+         ExtensionActionPopup popup =
+                 new ExtensionActionPopup(
+                         activity,
+                         mWindowAndroid,
+-                        buttonView,
++                        anchorView,
+                         actionId,
+                         contents,
+                         mContextMenuPopulatorFactory,
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+index 157f6a21a9..e341328f38 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -33,11 +33,13 @@ import org.chromium.components.thinwebview.internal.ThinWebViewContextMenuItemDe
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.content_public.browser.selection.SelectionDropdownMenuDelegate;
+ import org.chromium.ui.base.ActivityWindowAndroid;
++import org.chromium.ui.base.SelectFileDialog;
+ import org.chromium.ui.base.ViewAndroidDelegate;
+ import org.chromium.ui.base.ViewUtils;
+ import org.chromium.ui.base.WindowAndroid;
+ import org.chromium.ui.base.WindowAndroid.KeyboardShortcutsDelegate;
+ import org.chromium.ui.modaldialog.ModalDialogManager;
++import org.chromium.ui.permissions.PermissionCallback;
+ import org.chromium.ui.widget.AnchoredPopupWindow;
+ import org.chromium.ui.widget.ViewRectProvider;
+ 
+@@ -130,6 +132,12 @@ class ExtensionActionPopup implements Destroyable {
+                     public @Nullable ModalDialogManager getModalDialogManager() {
+                         return windowAndroid.getModalDialogManager();
+                     }
++
++                    @Override
++                    public void requestPermissions(
++                            String[] permissions, PermissionCallback callback) {
++                        windowAndroid.requestPermissions(permissions, callback);
++                    }
+                 };
+ 
+         mThinWebView =
+@@ -157,7 +165,13 @@ class ExtensionActionPopup implements Destroyable {
+                                 activity.getWindow().getDecorView(),
+                                 new ColorDrawable(Color.WHITE),
+                                 () -> mThinWebView.getView(),
+-                                new ViewRectProvider(anchorView))
++                                new ViewRectProvider(anchorView) {
++                                    @Override
++                                    public boolean onPreDraw() {
++                                        return SelectFileDialog.isSelectingFile(mPopupWindowAndroid)
++                                                || super.onPreDraw();
++                                    }
++                                })
+                         .setHorizontalOverlapAnchor(true)
+                         // The popup should close on focus loss only if it's not being inspected.
+                         // Otherwise, opening the devtools window would automatically close the
+-- 
+2.56.0
+
