@@ -17,8 +17,10 @@ Per-line triage of the Titanium patches: `notes/triage/*.md`.
 | `notes/` | plans, triage reports, per-workstream findings | top-level repo |
 | `AGENTS.md`, `.gclient` | this file, gclient config | top-level repo |
 
-Environment: `export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0`
-(run from the workspace root). Host is a Fedora toolbox container;
+Environment: `export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 LC_ALL=C LANG=C`
+(run from the workspace root). `LC_ALL=C` is required: the host locale is
+zh_CN, and localized javac notes (`注: ...`) make every errorprone check fail
+with "Command failed because it wrote to stderr". Host is a Fedora toolbox container;
 `src/build/install-build-deps.sh` is Debian-only — install missing host
 packages with `sudo dnf install` instead (`git-lfs` is required by
 `third_party/litert/src`). Upstream AI policy:
