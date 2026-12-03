@@ -1,0 +1,44 @@
+From f72fc6945a57725c0c11d694ed4a6387c8b976d6 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 22:38:12 +0800
+Subject: [PATCH 18/21] [android-ext] webui: fit extension details page to a
+ phone viewport
+
+The details view's card (.page-content in shared_style.css) keeps the
+fixed desktop width var(--cr-toolbar-field-width) (680px). Commit
+94d39a5541 only made the item list narrow-aware, so on phones (~363 CSS
+px wide) the description was clipped and the toggle column (incognito,
+file URLs, error collection) was only reachable by horizontal scrolling.
+Let the details card fill the viewport at the existing 600px phone
+breakpoint; wider layouts are unchanged.
+
+Origin: follow-up to 94d39a5541; viewport changes from
+titanium/patch.sh:86-91 (ext: viewport).
+Verified: arm64 chrome_public_apk build; OnePlus PLK110 (1272x2772,
+density 560): chrome://extensions details for an MV3 test extension
+wraps text in the viewport, all toggles visible, no horizontal scroll.
+---
+ chrome/browser/resources/extensions/detail_view.css | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/chrome/browser/resources/extensions/detail_view.css b/chrome/browser/resources/extensions/detail_view.css
+index 78bfa9d7db..d089fb9727 100644
+--- a/chrome/browser/resources/extensions/detail_view.css
++++ b/chrome/browser/resources/extensions/detail_view.css
+@@ -19,6 +19,13 @@
+   height: 100%;
+ }
+ 
++@media (max-width: 600px) {
++  /* Fill phone-width viewports instead of the fixed desktop card width. */
++  .page-content {
++    width: 100%;
++  }
++}
++
+ #enable-section {
+   margin-bottom: 8px;
+ }
+-- 
+2.56.0
+

@@ -13,3 +13,6 @@
 
 # Logs
 *.log
+
+# Local working notes
+/notes/

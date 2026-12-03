@@ -1,0 +1,71 @@
+From 4059974f6aeb49ade5ccfdc31454f5c330e22eb6 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 22:58:00 +0800
+Subject: [PATCH 21/21] [android-ext] task-manager: fit columns to phone width
+
+The six task columns share equal weight with 16dp column padding, so on
+a ~363dp phone the task name wraps one character per line and the
+headers break mid-word. Give the task name column twice the weight in
+the item and header layouts, halve the column padding, and tighten the
+header padding so the header labels stay on one or two lines.
+
+Origin: follow-up to 90e55e1bd4 (titanium/patch.sh:56-59 enables the
+Task Manager on desktop Android).
+Verified: arm64 chrome_public_apk build; OnePlus PLK110 (1272x2772,
+density 560): Task Manager from More tools lists browser, GPU, extension
+and tab rows; names no longer split per character, headers align with
+the columns, no crash.
+---
+ .../internal/android/java/res/layout/task_header.xml        | 3 ++-
+ .../internal/android/java/res/layout/task_item.xml          | 2 +-
+ .../internal/android/java/res/values/dimens.xml             | 6 +++---
+ 3 files changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml b/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
+index 0163fc5640..9468c8c68d 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
+@@ -17,7 +17,8 @@ found in the LICENSE file.
+     <!-- TODO(crbug.com/381352682): Make the header items easier to click. -->
+     <TextView
+         android:id="@+id/task_name"
+-        style="@style/TaskManagerHeaderColumn" />
++        style="@style/TaskManagerHeaderColumn"
++        android:layout_weight="2" />
+     <TextView
+         android:id="@+id/memory_footprint"
+         style="@style/TaskManagerHeaderColumn" />
+diff --git a/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml b/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
+index 18b93258ac..c80f97e90a 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
+@@ -16,7 +16,7 @@ found in the LICENSE file.
+         android:id="@+id/task_name"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1"
++        android:layout_weight="2"
+     />
+     <TextView
+         android:id="@+id/memory_footprint"
+diff --git a/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml b/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
+index daaa735d8f..0b0297053b 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
+@@ -17,10 +17,10 @@ found in the LICENSE file.
+     <dimen name="task_manager_activity_padding">20dp</dimen>
+     <dimen name="task_manager_kill_button_margin">16dp</dimen>
+     <dimen name="task_header_divider_width">2dp</dimen>
+-    <dimen name="task_header_padding_horizontal">8dp</dimen>
++    <dimen name="task_header_padding_horizontal">4dp</dimen>
+     <dimen name="task_header_padding_vertical">6dp</dimen>
+-    <dimen name="task_header_margin_horizontal">4dp</dimen>
+-    <dimen name="task_item_column_padding">16dp</dimen>
++    <dimen name="task_header_margin_horizontal">2dp</dimen>
++    <dimen name="task_item_column_padding">8dp</dimen>
+     <dimen name="task_item_corner_radius">20dp</dimen>
+     <dimen name="task_item_margin_bottom">4dp</dimen>
+ </resources>
+-- 
+2.56.0
+

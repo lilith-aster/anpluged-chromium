@@ -1,7 +1,7 @@
 From d2e09c3da7cdb6c2775ebbfafe7241c00debc8ed Mon Sep 17 00:00:00 2001
 From: Lilith Aster <lilith@lilith-aster.me>
 Date: Thu, 3 Dec 2026 21:08:22 +0800
-Subject: [PATCH 15/17] [android-ext] devtools: open DevTools on desktop
+Subject: [PATCH 15/21] [android-ext] devtools: open DevTools on desktop
  Android phones and retain its profile
 
 Honor the existing feature and policy checks on phones. Select the model for the frontend's original native browser context and verify that context again when attaching.

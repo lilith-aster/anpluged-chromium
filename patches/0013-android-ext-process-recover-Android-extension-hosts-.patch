@@ -1,7 +1,7 @@
 From 1031fb0f80bd562aba334f9944b9ab15a93dd63e Mon Sep 17 00:00:00 2001
 From: Lilith Aster <lilith@lilith-aster.me>
 Date: Thu, 3 Dec 2026 21:08:21 +0800
-Subject: [PATCH 13/17] [android-ext] process: recover Android extension hosts
+Subject: [PATCH 13/21] [android-ext] process: recover Android extension hosts
  after a late crash
 
 After normal termination handling, quietly reload the matching extension instance. Bound recovery to renderers that survived startup and defer reload so existing teardown can complete.

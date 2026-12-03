@@ -3,8 +3,8 @@
 Goal: port Titanium Browser's **Android extension support** into plain
 upstream Chromium Android at tag **158.0.8127.107**, dropping everything else
 (Vanadium hardening/privacy patches, Titanium branding, config-apk, unrelated
-UI tweaks). Scope, workstreams and open questions: `notes/MIGRATION_PLAN.md`.
-Per-line triage of the Titanium patches: `notes/triage/*.md`.
+UI tweaks). Scope, workstreams and open questions are kept in the local,
+untracked `notes/` directory (`notes/MIGRATION_PLAN.md`, `notes/triage/*.md`).
 
 ## Layout
 
@@ -14,7 +14,7 @@ Per-line triage of the Titanium patches: `notes/triage/*.md`.
 | `titanium/` | Reference: jqssun/android-titanium-browser. `patch.sh` (sed patches), `extensions/` (bundled-ext staging), `args.gn`, `vanadium/` submodule | **read-only** |
 | `depot_tools/` | depot_tools | **read-only** |
 | `patches/` | `git format-patch` export of `src` branch `android-extensions` | top-level repo |
-| `notes/` | plans, triage reports, per-workstream findings | top-level repo |
+| `notes/` | plans, triage reports, per-workstream findings | local only, git-ignored |
 | `AGENTS.md`, `.gclient` | this file, gclient config | top-level repo |
 
 Environment: `export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0 LC_ALL=C LANG=C`
@@ -44,7 +44,7 @@ packages with `sudo dnf install` instead (`git-lfs` is required by
    `BUILDFLAG(ENABLE_EXTENSIONS)`, `BuildConfig.IS_DESKTOP_ANDROID`, ...).
 5. Before porting any Titanium change, verify against the 158 tree that it is
    still needed (upstream may already handle it) and record the evidence in
-   the commit message or `notes/`.
+   the commit message or the local `notes/`.
 6. Only the coordinator (the agent that owns the `src` branch) commits in
    `src/`. Sub-agents edit only the files assigned to them and report the
    file list back; parallel sub-agents must have disjoint file sets.
@@ -115,10 +115,11 @@ Release-like build: add `is_official_build = true` in a separate out dir
 - Relevant unit tests build/run where they exist for the touched code
   (e.g. `extensions_unittests`, `chrome_junit_tests` filters).
 - Manual smoke test on device/emulator for UI features; describe steps and
-  results in the commit body or `notes/`.
+  results in the commit body or the local `notes/`.
 
 ## Reporting
 
-Write findings that outlive a session to `notes/` (one file per workstream,
+Write findings that outlive a session to the local, untracked `notes/`
+(one file per workstream,
 e.g. `notes/W3-toolbar.md`): decisions, upstream evidence, dropped items and
 why, open questions for the user.

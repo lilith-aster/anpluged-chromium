@@ -1,7 +1,7 @@
 From 26c0905d196dfdb8a2635a721887cfdbfdb48a73 Mon Sep 17 00:00:00 2001
 From: Lilith Aster <lilith@lilith-aster.me>
 Date: Thu, 3 Dec 2026 21:08:21 +0800
-Subject: [PATCH 12/17] [android-ext] process: keep Android extension renderer
+Subject: [PATCH 12/21] [android-ext] process: keep Android extension renderer
  bindings active
 
 Use the existing native renderer priority override for mapped extension processes on Android.

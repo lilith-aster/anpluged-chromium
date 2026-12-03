@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-ROOT=/home/lilith/Projects/anpluged-chromium
+ROOT=$(cd "$(dirname "$0")" && pwd)
 export PATH="$ROOT/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
 V=158.0.8127.107
 cd "$ROOT/src"

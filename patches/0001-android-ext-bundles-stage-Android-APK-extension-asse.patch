@@ -1,7 +1,7 @@
 From 8d4c24b1fbe1508ac9f4fd383256bc245569efce Mon Sep 17 00:00:00 2001
 From: Lilith Aster <lilith@lilith-aster.me>
 Date: Thu, 3 Dec 2026 21:08:15 +0800
-Subject: [PATCH 01/17] [android-ext] bundles: stage Android APK extension
+Subject: [PATCH 01/21] [android-ext] bundles: stage Android APK extension
  assets
 
 Android cannot stage CRXs next to the installed browser module. Register a dedicated external-pref loader that stages validated index entries in app-private storage and publishes only successfully staged files. Keep standard external CRX verification and Safety Check classifications. The default package ships an empty index.

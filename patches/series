@@ -15,3 +15,7 @@
 0015-android-ext-devtools-open-DevTools-on-desktop-Androi.patch
 0016-android-ext-downloads-tolerate-unavailable-download-.patch
 0017-android-ext-install-add-a-local-CRX-picker-on-Androi.patch
+0018-android-ext-webui-fit-extension-details-page-to-a-ph.patch
+0019-android-ext-strings-translate-Install-CRX-button.patch
+0020-android-ext-menu-enable-submenus-in-app-menu-on-desk.patch
+0021-android-ext-task-manager-fit-columns-to-phone-width.patch

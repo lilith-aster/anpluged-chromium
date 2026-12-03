@@ -1,7 +1,7 @@
 From 613a8923843cfcb4c012da965a6420cf40de2813 Mon Sep 17 00:00:00 2001
 From: Lilith Aster <lilith@lilith-aster.me>
 Date: Thu, 3 Dec 2026 21:08:18 +0800
-Subject: [PATCH 07/17] [android-ext] settings: enable extension settings
+Subject: [PATCH 07/21] [android-ext] settings: enable extension settings
  overrides on desktop Android
 
 The Android extension build has search and startup preference services, but the manifest feature and SettingsOverrides registration were gated to desktop. Enable the shared API wiring and keep render-engine security conditions.

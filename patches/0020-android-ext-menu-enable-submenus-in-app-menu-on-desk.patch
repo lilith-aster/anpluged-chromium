@@ -1,0 +1,44 @@
+From e359a54de140d30054a38fb3c75b74fb69486278 Mon Sep 17 00:00:00 2001
+From: Lilith Aster <lilith@lilith-aster.me>
+Date: Thu, 3 Dec 2026 22:52:57 +0800
+Subject: [PATCH 20/21] [android-ext] menu: enable submenus in app menu on
+ desktop Android
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Titanium enables kSubmenusInAppMenu through a field-trial override
+(titanium/patch.sh:39). The port drops that field-trial block, so the
+feature stays disabled by default and the "More tools" submenu is not
+shown on phones. Task Manager and Developer Tools are only reachable
+from that submenu, so both entries disappeared.
+
+Enable the feature by default on desktop Android, using the same
+BUILDFLAG(IS_DESKTOP_ANDROID) pattern as kWebUiAndroidTheming. Other
+platforms and kSubmenusInAppMenuLff are unchanged.
+
+Origin: titanium/patch.sh:39 (field-trial override kSubmenusInAppMenu).
+Verified: arm64 chrome_public_apk build; OnePlus PLK110 (Android 17):
+the overflow menu shows "更多工具" with 任务管理器 and 开发者工具; Task
+Manager lists browser, GPU, extension and tab processes without a crash;
+DevTools opens from the submenu and renders the Elements panel.
+---
+ chrome/browser/flags/android/chrome_feature_list.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
+index ed9b009534..ab295e63b8 100644
+--- a/chrome/browser/flags/android/chrome_feature_list.cc
++++ b/chrome/browser/flags/android/chrome_feature_list.cc
+@@ -949,7 +949,7 @@ BASE_FEATURE(kShowTabListAnimations, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSidePanelTopHairlineRefactorAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSideUiAllowPause, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kStartSurfaceReturnTime, base::FEATURE_ENABLED_BY_DEFAULT);
+-BASE_FEATURE(kSubmenusInAppMenu, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kSubmenusInAppMenu, BUILDFLAG(IS_DESKTOP_ANDROID) ? base::FEATURE_ENABLED_BY_DEFAULT : base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSubmenusInAppMenuLff, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSuppressAccessibilityOnDeferredContentView, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kSyncRestoreOnStartupPref, base::FEATURE_ENABLED_BY_DEFAULT);
+-- 
+2.56.0
+
