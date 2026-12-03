@@ -283,7 +283,9 @@
 %global chromoting_client_id %nil
 %endif
 
-Name:	chromium
+# Built as anpluged-chromium; each package provides and conflicts with the
+# corresponding Fedora chromium package.
+Name:	anpluged-chromium
 Version: 158.0.8127.107
 Release: 2%{?dist}
 Summary: A WebKit (Blink) powered web browser that Google doesn't want you to use
@@ -902,6 +904,9 @@ Requires: u2f-hidraw-policy
 %endif
 
 Requires: chromium-common%{_isa} = %{version}-%{release}
+Provides: chromium = %{version}-%{release}
+Provides: chromium%{_isa} = %{version}-%{release}
+Conflicts: chromium
 
 ExclusiveArch: x86_64 aarch64 ppc64le
 
@@ -1028,6 +1033,9 @@ Chromium is an open-source web browser, powered by WebKit (Blink).
 
 %package common
 Summary: Files needed for both the headless_shell and full Chromium
+Provides: chromium-common = %{version}-%{release}
+Provides: chromium-common%{_isa} = %{version}-%{release}
+Conflicts: chromium-common
 
 %description common
 %{summary}.
@@ -1046,6 +1054,9 @@ members of the Chromium and WebDriver teams.
 %package headless
 Summary:	A minimal headless shell built from Chromium
 Requires: chromium-common%{_isa} = %{version}-%{release}
+Provides: chromium-headless = %{version}-%{release}
+Provides: chromium-headless%{_isa} = %{version}-%{release}
+Conflicts: chromium-headless
 
 %description headless
 A minimal headless client built from Chromium. headless_shell is built
@@ -1055,6 +1066,9 @@ udev.
 %package qt5-ui
 Summary: Qt5 UI built from Chromium
 Requires: chromium%{_isa} = %{version}-%{release}
+Provides: chromium-qt5-ui = %{version}-%{release}
+Provides: chromium-qt5-ui%{_isa} = %{version}-%{release}
+Conflicts: chromium-qt5-ui
 
 %description qt5-ui
 Qt5 UI for chromium.
@@ -1062,6 +1076,9 @@ Qt5 UI for chromium.
 %package qt6-ui
 Summary: Qt6 UI built from Chromium
 Requires: chromium%{_isa} = %{version}-%{release}
+Provides: chromium-qt6-ui = %{version}-%{release}
+Provides: chromium-qt6-ui%{_isa} = %{version}-%{release}
+Conflicts: chromium-qt6-ui
 
 %description qt6-ui
 Qt6 UI for chromium.
@@ -1857,15 +1874,15 @@ rm -rf %{buildroot}
 
 mkdir -p %{buildroot}%{_bindir} \
          %{buildroot}%{chromium_path}/locales \
-         %{buildroot}%{_sysconfdir}/%{name}
+         %{buildroot}%{_sysconfdir}/chromium
 
 # install system wide chromium config
-cp -a %{SOURCE2} %{buildroot}%{_sysconfdir}/%{name}/%{name}.conf
+cp -a %{SOURCE2} %{buildroot}%{_sysconfdir}/chromium/chromium.conf
 cp -a %{SOURCE3} %{buildroot}%{chromium_path}/chromium-browser.sh
 
 %if ! %{use_vaapi}
 # remove vaapi flags
-echo "# system wide chromium flags" > %{buildroot}%{_sysconfdir}/%{name}/%{name}.conf
+echo "# system wide chromium flags" > %{buildroot}%{_sysconfdir}/chromium/chromium.conf
 %endif
 
 export BUILD_TARGET=`cat /etc/redhat-release`
@@ -1952,7 +1969,7 @@ mkdir -p %{buildroot}%{_datadir}/icons/hicolor/24x24/apps
 cp -a chrome/app/theme/chromium/product_logo_24.png %{buildroot}%{_datadir}/icons/hicolor/24x24/apps/chromium-browser.png
 
 # Install the master_preferences file
-install -m 0644 %{SOURCE11} %{buildroot}%{_sysconfdir}/%{name}/
+install -m 0644 %{SOURCE11} %{buildroot}%{_sysconfdir}/chromium/
 
 mkdir -p %{buildroot}%{_datadir}/applications/
 desktop-file-install --dir %{buildroot}%{_datadir}/applications %{SOURCE4}
@@ -1981,10 +1998,10 @@ fi
 %files
 %doc AUTHORS README.fedora
 %license LICENSE
-%dir %{_sysconfdir}/%{name}/policies/
+%dir %{_sysconfdir}/chromium/policies/
 %dir %{chromium_path}/MEIPreload/
-%config(noreplace) %{_sysconfdir}/%{name}/chromium.conf
-%config %{_sysconfdir}/%{name}/master_preferences
+%config(noreplace) %{_sysconfdir}/chromium/chromium.conf
+%config %{_sysconfdir}/chromium/master_preferences
 %{_bindir}/chromium-browser
 %{chromium_path}/chrome_*.pak
 %{chromium_path}/chrome_crashpad_handler
