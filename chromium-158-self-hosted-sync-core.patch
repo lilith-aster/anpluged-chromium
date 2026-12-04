@@ -1,0 +1,912 @@
+Self-hosted Chrome Sync: signin and sync core
+
+Let the embedder choose the sync server and keep accounts of another
+identity provider away from Google (no Gaia account info, ListAccounts,
+revocation or account consistency for them). Tokens for a custom sync
+server use a private OAuth scope and consumer.
+
+Combined from anpluged-chromium patches/self-sync-desktop 0001-0006:
+  [self-sync] signin: time out AccountManagedStatusFinder after tokens load
+  [self-sync] sync: respect the access token backoff in FetchAccessToken
+  [self-sync] sync: let the embedder choose the sync server URL
+  [self-sync] sync: request custom-server tokens for a separate consumer
+  [self-sync] signin: keep non-Google accounts away from Google
+  [self-sync] signin: disable account consistency for non-Google accounts
+
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index 04b273a20e..e787530b1a 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -24,6 +24,7 @@
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/signin/public/base/signin_buildflags.h"
++#include "components/signin/public/base/signin_client.h"
+ #include "components/signin/public/base/signin_pref_names.h"
+ #include "google_apis/google_api_keys.h"
+ 
+@@ -93,6 +94,15 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+   }
+ #endif
+ 
++  // When the browser accounts are not Google accounts (e.g. a self-hosted sync
++  // server's identity provider), Google must not be told about them and the
++  // reconcilor must not reconcile them with Google web cookies.
++  if (SigninClient* signin_client =
++          ChromeSigninClientFactory::GetForProfile(profile);
++      signin_client && !signin_client->AreAccountsGoogleAccounts()) {
++    return AccountConsistencyMethod::kDisabled;
++  }
++
+ #if BUILDFLAG(ENABLE_MIRROR)
+   return AccountConsistencyMethod::kMirror;
+ #elif BUILDFLAG(ENABLE_DICE_SUPPORT)
+diff --git a/chrome/browser/signin/account_consistency_mode_manager_factory.cc b/chrome/browser/signin/account_consistency_mode_manager_factory.cc
+index a65e8e734c..6198439364 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager_factory.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager_factory.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/check.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/signin/chrome_signin_client_factory.h"
+ 
+ // static
+ AccountConsistencyModeManagerFactory*
+@@ -31,7 +32,9 @@ AccountConsistencyModeManagerFactory::AccountConsistencyModeManagerFactory()
+               // TODO(crbug.com/41488885): Check if this service is needed for
+               // Ash Internals.
+               .WithAshInternals(ProfileSelection::kOriginalOnly)
+-              .Build()) {}
++              .Build()) {
++  DependsOn(ChromeSigninClientFactory::GetInstance());
++}
+ 
+ AccountConsistencyModeManagerFactory::~AccountConsistencyModeManagerFactory() =
+     default;
+diff --git a/chrome/browser/signin/account_consistency_mode_manager_unittest.cc b/chrome/browser/signin/account_consistency_mode_manager_unittest.cc
+index eaa424e813..cbc0ab6e38 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager_unittest.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager_unittest.cc
+@@ -14,6 +14,7 @@
+ #include "build/buildflag.h"
+ #include "chrome/browser/prefs/browser_prefs.h"
+ #include "chrome/browser/signin/account_consistency_mode_manager_factory.h"
++#include "chrome/browser/signin/chrome_signin_client_factory.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/test/base/testing_profile.h"
+ #include "components/enterprise/isolated_mode/isolated_mode_features.h"
+@@ -23,6 +24,7 @@
+ #include "components/signin/public/base/account_consistency_method.h"
+ #include "components/signin/public/base/signin_buildflags.h"
+ #include "components/signin/public/base/signin_pref_names.h"
++#include "components/signin/public/base/test_signin_client.h"
+ #include "components/sync_preferences/testing_pref_service_syncable.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -64,6 +66,28 @@ TEST(AccountConsistencyModeManagerTest, DefaultValue) {
+       AccountConsistencyModeManager::IsDiceEnabledForProfile(profile.get()));
+ }
+ 
++TEST(AccountConsistencyModeManagerTest, DisabledForNonGoogleAccounts) {
++  content::BrowserTaskEnvironment task_environment;
++  TestingProfile::Builder profile_builder;
++  profile_builder.AddTestingFactory(
++      ChromeSigninClientFactory::GetInstance(),
++      base::BindRepeating([](content::BrowserContext* context)
++                              -> std::unique_ptr<KeyedService> {
++        auto client = std::make_unique<TestSigninClient>(
++            Profile::FromBrowserContext(context)->GetPrefs());
++        client->set_are_accounts_google_accounts(false);
++        return client;
++      }));
++  std::unique_ptr<TestingProfile> profile = profile_builder.Build();
++
++  EXPECT_EQ(signin::AccountConsistencyMethod::kDisabled,
++            AccountConsistencyModeManager::GetMethodForProfile(profile.get()));
++  EXPECT_FALSE(
++      AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile.get()));
++  EXPECT_FALSE(
++      AccountConsistencyModeManager::IsDiceEnabledForProfile(profile.get()));
++}
++
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+ // Checks that changing the signin-allowed pref changes the Dice state on next
+ // startup.
+diff --git a/chrome/browser/signin/header_modification_delegate_impl.cc b/chrome/browser/signin/header_modification_delegate_impl.cc
+index efe72caab3..e8af23f216 100644
+--- a/chrome/browser/signin/header_modification_delegate_impl.cc
++++ b/chrome/browser/signin/header_modification_delegate_impl.cc
+@@ -13,12 +13,15 @@
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/account_consistency_mode_manager.h"
++#include "chrome/browser/signin/chrome_signin_client_factory.h"
+ #include "chrome/browser/signin/chrome_signin_helper.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/signin/signin_util.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "components/signin/core/browser/signin_header_helper.h"
++#include "components/signin/public/base/signin_client.h"
+ #include "components/signin/public/base/signin_pref_names.h"
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/signin/public/identity_manager/account_info.h"
+@@ -189,6 +192,19 @@ void HeaderModificationDelegateImpl::ProcessRequest(
+ #endif
+   }
+ 
++  // When the browser accounts are not Google accounts, remove any account
++  // consistency headers (e.g. across redirects) and do not add new ones, even
++  // if a policy would otherwise force Mirror on.
++  if (SigninClient* signin_client =
++          ChromeSigninClientFactory::GetForProfile(profile_);
++      signin_client && !signin_client->AreAccountsGoogleAccounts()) {
++    request_adapter->RemoveRequestHeaderByName(kChromeConnectedHeader);
++#if BUILDFLAG(ENABLE_DICE_SUPPORT)
++    request_adapter->RemoveRequestHeaderByName(kDiceRequestHeader);
++#endif
++    return;
++  }
++
+   syncer::SyncService* sync_service =
+       SyncServiceFactory::GetForProfile(profile_);
+ 
+@@ -279,6 +295,14 @@ void HeaderModificationDelegateImpl::ProcessResponse(
+ #endif
+   }
+ 
++  // Ignore account consistency response headers from Google when the browser
++  // accounts are not Google accounts.
++  if (SigninClient* signin_client =
++          ChromeSigninClientFactory::GetForProfile(profile_);
++      signin_client && !signin_client->AreAccountsGoogleAccounts()) {
++    return;
++  }
++
+   ProcessAccountConsistencyResponseHeaders(response_adapter, redirect_url,
+                                            profile_->IsOffTheRecord());
+ }
+diff --git a/components/signin/internal/identity_manager/account_fetcher_factory_gaia.cc b/components/signin/internal/identity_manager/account_fetcher_factory_gaia.cc
+index d7f9e2a82e..52c2c840ff 100644
+--- a/components/signin/internal/identity_manager/account_fetcher_factory_gaia.cc
++++ b/components/signin/internal/identity_manager/account_fetcher_factory_gaia.cc
+@@ -6,7 +6,12 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <utility>
+ 
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/types/to_address.h"
+ #include "components/signin/internal/identity_manager/account_capabilities_fetcher_gaia.h"
+ #include "components/signin/internal/identity_manager/account_info_fetcher_gaia.h"
+@@ -22,6 +27,30 @@
+ #include "services/network/public/mojom/connection_change_observer_client.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ 
++namespace {
++
++// Completes without contacting Google, for accounts that are not Google
++// accounts.
++class NoopAccountCapabilitiesFetcher : public AccountCapabilitiesFetcher {
++ public:
++  using AccountCapabilitiesFetcher::AccountCapabilitiesFetcher;
++  ~NoopAccountCapabilitiesFetcher() override = default;
++
++ protected:
++  void StartImpl() override {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&NoopAccountCapabilitiesFetcher::Complete,
++                                  weak_factory_.GetWeakPtr()));
++  }
++
++ private:
++  void Complete() { UpdateAndCompleteFetchAndMaybeDestroySelf(std::nullopt); }
++
++  base::WeakPtrFactory<NoopAccountCapabilitiesFetcher> weak_factory_{this};
++};
++
++}  // namespace
++
+ AccountFetcherFactoryGaia::AccountFetcherFactoryGaia(
+     ProfileOAuth2TokenService& token_service,
+     SigninClient& signin_client)
+@@ -46,6 +75,12 @@ AccountFetcherFactoryGaia::CreateAccountCapabilitiesFetcher(
+         on_some_capabilities_fetched_callback,
+     AccountCapabilitiesFetcher::OnAllFetchesCompleteCallback
+         on_all_fetches_complete_callback) {
++  if (!signin_client_->AreAccountsGoogleAccounts()) {
++    return std::make_unique<NoopAccountCapabilitiesFetcher>(
++        account_info, fetch_priority,
++        std::move(on_some_capabilities_fetched_callback),
++        std::move(on_all_fetches_complete_callback));
++  }
+   return std::make_unique<AccountCapabilitiesFetcherGaia>(
+       base::to_address(token_service_), signin_client_->GetURLLoaderFactory(),
+       account_info, fetch_priority,
+@@ -54,6 +89,9 @@ AccountFetcherFactoryGaia::CreateAccountCapabilitiesFetcher(
+ }
+ 
+ void AccountFetcherFactoryGaia::PrepareForFetchingAccountCapabilities() {
++  if (!signin_client_->AreAccountsGoogleAccounts()) {
++    return;
++  }
+   // Pre-connect the HTTPS socket to the Account Capabilities server URL.
+   // This means that a fetch in the near future will be able to re-use this
+   // connection, which saves on the HTTPS connection establishment round-trips.
+diff --git a/components/signin/internal/identity_manager/account_fetcher_service.cc b/components/signin/internal/identity_manager/account_fetcher_service.cc
+index 88ddc83831..76bf27b847 100644
+--- a/components/signin/internal/identity_manager/account_fetcher_service.cc
++++ b/components/signin/internal/identity_manager/account_fetcher_service.cc
+@@ -11,9 +11,12 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/metrics/field_trial.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+@@ -32,6 +35,7 @@
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/signin/public/identity_manager/account_capabilities.h"
+ #include "components/signin/public/identity_manager/account_info.h"
++#include "components/signin/public/identity_manager/signin_constants.h"
+ #include "net/http/http_status_code.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ 
+@@ -42,6 +46,48 @@ namespace {
+ 
+ const base::TimeDelta kRefreshFromTokenServiceDelay = base::Hours(24);
+ 
++// Completes with the account info known locally, for an account that is not a
++// Google account: Google has no info about it. The account has no hosted
++// domain, so it is not managed by Google, and no picture.
++class LocalAccountInfoFetcher : public AccountInfoFetcher {
++ public:
++  LocalAccountInfoFetcher(
++      const AccountInfo& account_info,
++      base::OnceCallback<void(std::optional<AccountInfo>)> callback)
++      : account_info_(account_info), callback_(std::move(callback)) {}
++
++  LocalAccountInfoFetcher(const LocalAccountInfoFetcher&) = delete;
++  LocalAccountInfoFetcher& operator=(const LocalAccountInfoFetcher&) = delete;
++
++  ~LocalAccountInfoFetcher() override = default;
++
++  // AccountInfoFetcher:
++  void Start() override {
++    // The callback may destroy this fetcher, so it must not run from Start().
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&LocalAccountInfoFetcher::Complete,
++                                  weak_factory_.GetWeakPtr()));
++  }
++
++ private:
++  void Complete() {
++    if (account_info_.GetGaiaId().empty() || account_info_.GetEmail().empty()) {
++      std::move(callback_).Run(std::nullopt);
++      return;
++    }
++    std::move(callback_).Run(
++        AccountInfo::Builder(account_info_.GetGaiaId(),
++                             account_info_.GetEmail())
++            .SetHostedDomain(signin::constants::kNoHostedDomainFound)
++            .SetAvatarUrl(kNoPictureURLFound)
++            .Build());
++  }
++
++  const AccountInfo account_info_;
++  base::OnceCallback<void(std::optional<AccountInfo>)> callback_;
++  base::WeakPtrFactory<LocalAccountInfoFetcher> weak_factory_{this};
++};
++
+ }  // namespace
+ 
+ const char kImageFetcherUmaClient[] = "AccountFetcherService";
+@@ -216,11 +262,18 @@ void AccountFetcherService::StartFetchingUserInfo(
+   if (!state.user_info_request) {
+     DVLOG(1) << "StartFetching " << account_id;
+     state.user_info_fetch_start_time = base::TimeTicks::Now();
+-    state.user_info_request =
+-        account_fetcher_factory_->CreateAccountInfoFetcher(
+-            account_id,
+-            base::BindOnce(&AccountFetcherService::OnUserInfoFetchCompleted,
+-                           base::Unretained(this), account_id));
++    if (!signin_client_->AreAccountsGoogleAccounts()) {
++      state.user_info_request = std::make_unique<LocalAccountInfoFetcher>(
++          account_tracker_service_->GetAccountInfo(account_id),
++          base::BindOnce(&AccountFetcherService::OnUserInfoFetchCompleted,
++                         base::Unretained(this), account_id));
++    } else {
++      state.user_info_request =
++          account_fetcher_factory_->CreateAccountInfoFetcher(
++              account_id,
++              base::BindOnce(&AccountFetcherService::OnUserInfoFetchCompleted,
++                             base::Unretained(this), account_id));
++    }
+     state.user_info_request->Start();
+   }
+ }
+diff --git a/components/signin/internal/identity_manager/account_tracker_service_unittest.cc b/components/signin/internal/identity_manager/account_tracker_service_unittest.cc
+index e2c9e4dfed..2a273708ca 100644
+--- a/components/signin/internal/identity_manager/account_tracker_service_unittest.cc
++++ b/components/signin/internal/identity_manager/account_tracker_service_unittest.cc
+@@ -422,6 +422,7 @@ class AccountTrackerServiceTest : public testing::Test {
+     return &fake_oauth2_token_service_;
+   }
+   SigninClient* signin_client() { return &signin_client_; }
++  TestSigninClient* test_signin_client() { return &signin_client_; }
+   PrefService* prefs() { return &pref_service_; }
+ 
+   network::TestURLLoaderFactory* GetTestURLLoaderFactory() {
+@@ -2111,3 +2112,21 @@ TEST_F(AccountTrackerServiceTest, RemoveAccountDuringAccountUpdates) {
+       base::BindOnce(&AccountTrackerServiceTest::SeedAccountWithAvatarImage,
+                      base::Unretained(this), kAccountKeyAlpha));
+ }
++
++TEST_F(AccountTrackerServiceTest, NonGoogleAccountCompletesUserInfoLocally) {
++  test_signin_client()->set_are_accounts_google_accounts(false);
++  const CoreAccountId account_id =
++      account_tracker()->SeedAccountInfo(AccountKeyToGaiaId(kAccountKeyAlpha),
++                                         AccountKeyToEmail(kAccountKeyAlpha));
++  token_service()->UpdateCredentials(account_id, "refresh_token");
++
++  task_environment_.RunUntilIdle();
++
++  EXPECT_TRUE(account_fetcher()->IsAllUserInfoFetched());
++  EXPECT_EQ(0, GetTestURLLoaderFactory()->NumPending());
++  AccountInfo info = account_tracker()->GetAccountInfo(account_id);
++  EXPECT_EQ(AccountKeyToGaiaId(kAccountKeyAlpha), info.GetGaiaId());
++  EXPECT_EQ(AccountKeyToEmail(kAccountKeyAlpha), info.GetEmail());
++  EXPECT_EQ("", info.GetHostedDomain());
++  EXPECT_EQ("", info.GetAvatarUrl());
++}
+diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+index 92b4854771..370cf65553 100644
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+@@ -877,6 +877,13 @@ void GaiaCookieManagerService::StartGaiaLogOut() {
+ }
+ 
+ void GaiaCookieManagerService::MaybeStartFetchingListAccounts() {
++  // The accounts signed in to Google on the web are not the browser's concern
++  // when the browser accounts are not Google accounts.
++  if (!signin_client_->AreAccountsGoogleAccounts()) {
++    SkipListAccounts();
++    return;
++  }
++
+   // NOTE: |cookie_manager| can be nullptr when TestSigninClient is used in
+   // testing contexts.
+   network::mojom::CookieManager* cookie_manager =
+@@ -905,6 +912,12 @@ void GaiaCookieManagerService::OnGaiaCookiesForListAccounts(
+     return;
+   }
+   // Without Gaia cookies, /ListAccounts returns no accounts.
++  SkipListAccounts();
++}
++
++void GaiaCookieManagerService::SkipListAccounts() {
++  DCHECK(requests_.front().request_type() ==
++         GaiaCookieRequestType::LIST_ACCOUNTS);
+   fetcher_backoff_.InformOfRequest(true);
+   signin_client_->GetPrefs()->ClearPref(
+       prefs::kGaiaCookieLastListAccountsBinaryData);
+diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
+index 6e54e75dd3..e8f539e945 100644
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
+@@ -343,13 +343,17 @@ class GaiaCookieManagerService
+   // Helper method to initialize listed accounts ids.
+   void InitializeListedAccountsIds();
+ 
+-  // Starts /ListAccounts unless there are no Gaia cookies, in which case the
+-  // request completes with no accounts.
++  // Starts /ListAccounts unless there are no Gaia cookies or the browser
++  // accounts are not Google accounts, in which case the request completes with
++  // no accounts.
+   void MaybeStartFetchingListAccounts();
+   void OnGaiaCookiesForListAccounts(
+       const net::CookieAccessResultList& cookies,
+       const net::CookieAccessResultList& excluded_cookies);
+ 
++  // Completes /ListAccounts with no accounts, without sending it.
++  void SkipListAccounts();
++
+   // Virtual for testing purposes.
+   virtual void StartFetchingListAccounts();
+ 
+diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service_unittest.cc b/components/signin/internal/identity_manager/gaia_cookie_manager_service_unittest.cc
+index 45a47d6750..eb051eb491 100644
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service_unittest.cc
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service_unittest.cc
+@@ -1452,6 +1452,20 @@ TEST_F(GaiaCookieManagerServiceTest, CancelAllWithDelayedBlock) {
+   signin_client()->SetNetworkCallsDelayed(false);
+ }
+ 
++TEST_F(GaiaCookieManagerServiceTest, SkipListAccountsForNonGoogleAccounts) {
++  signin_client()->set_are_accounts_google_accounts(false);
++  InstrumentedGaiaCookieManagerService helper(account_tracker_service(),
++                                              token_service(), signin_client());
++  MockObserver observer(&helper);
++
++  EXPECT_CALL(helper, StartFetchingListAccounts()).Times(0);
++  EXPECT_CALL(observer,
++              OnGaiaAccountsInCookieUpdated(kCookiesEmptyFresh, no_error()));
++
++  helper.TriggerListAccounts();
++  EXPECT_EQ(helper.ListAccounts(), kCookiesEmptyFresh);
++}
++
+ class GaiaCookieManagerServiceCookieTest
+     : public GaiaCookieManagerServiceTest,
+       public testing::WithParamInterface<
+diff --git a/components/signin/public/base/oauth_consumer_id.h b/components/signin/public/base/oauth_consumer_id.h
+index cbddf1fbc7..c6e45fea02 100644
+--- a/components/signin/public/base/oauth_consumer_id.h
++++ b/components/signin/public/base/oauth_consumer_id.h
+@@ -136,7 +136,8 @@ enum class OAuthConsumerId {
+   kSiteTokenProvider = 108,
+   kDeviceAuthorizationRequest = 109,
+   kCmtgDeviceKeyProvider = 110,
+-  kMaxValue = kCmtgDeviceKeyProvider,
++  kSyncCustomServer = 111,
++  kMaxValue = kSyncCustomServer,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:OAuthConsumerId)
+ 
+diff --git a/components/signin/public/base/oauth_consumer_registry.cc b/components/signin/public/base/oauth_consumer_registry.cc
+index 9ff3750554..6950a1ebab 100644
+--- a/components/signin/public/base/oauth_consumer_registry.cc
++++ b/components/signin/public/base/oauth_consumer_registry.cc
+@@ -330,6 +330,14 @@ constexpr char kRemoteActorLoginCredentialsServiceName[] =
+ constexpr char kDeviceAuthorizationRequestName[] =
+     "device_authorization_request";
+ constexpr char kCmtgDeviceKeyProviderName[] = "cmtg_device_key_provider";
++constexpr char kSyncCustomServerName[] = "sync_custom_server";
++
++// Not a Google scope: a sync server that the embedder chooses instead of the
++// default one (see syncer::SyncServiceImpl::InitParams::sync_service_url)
++// authenticates the account in its own way, which the account's token source
++// recognizes by this scope. Other consumers never request it, so they never
++// get these tokens, neither from the source nor from the token cache.
++constexpr char kSyncCustomServerOAuth2Scope[] = "chromium:sync-custom-server";
+ }  // namespace
+ 
+ namespace signin {
+@@ -795,6 +803,10 @@ OAuthConsumer OAuthConsumerRegistry::GetOAuthConsumerFromId(
+       return OAuthConsumer(
+           /*name=*/kCmtgDeviceKeyProviderName,
+           /*scopes=*/{kCryptAuthOAuth2Scope});
++    case OAuthConsumerId::kSyncCustomServer:
++      return OAuthConsumer(
++          /*name=*/kSyncCustomServerName,
++          /*scopes=*/{kSyncCustomServerOAuth2Scope});
+   }
+ }
+ 
+diff --git a/components/signin/public/base/signin_client.cc b/components/signin/public/base/signin_client.cc
+index 1956a4007c..714e618b9c 100644
+--- a/components/signin/public/base/signin_client.cc
++++ b/components/signin/public/base/signin_client.cc
+@@ -39,3 +39,7 @@ bool SigninClient::IsAccountSignedInOnOtherProfile(
+     const GaiaId& gaia_id) const {
+   return false;
+ }
++
++bool SigninClient::AreAccountsGoogleAccounts() const {
++  return true;
++}
+diff --git a/components/signin/public/base/signin_client.h b/components/signin/public/base/signin_client.h
+index 023c676b81..bdee40e598 100644
+--- a/components/signin/public/base/signin_client.h
++++ b/components/signin/public/base/signin_client.h
+@@ -153,6 +153,13 @@ class SigninClient : public KeyedService {
+   // of another profile on this client (excluding the current profile).
+   virtual bool IsAccountSignedInOnOtherProfile(const GaiaId& gaia_id) const;
+ 
++  // Returns whether the accounts in the browser are Google accounts, which is
++  // the default. Otherwise, they are accounts of another identity provider:
++  // Google knows nothing about them, so their info is not fetched from Google,
++  // and the accounts signed in to Google on the web are not the browser's
++  // concern.
++  virtual bool AreAccountsGoogleAccounts() const;
++
+  protected:
+   std::optional<SignoutDecision> is_clear_primary_account_allowed_for_testing_;
+ };
+diff --git a/components/signin/public/base/test_signin_client.cc b/components/signin/public/base/test_signin_client.cc
+index b676ae8493..2689f5fafc 100644
+--- a/components/signin/public/base/test_signin_client.cc
++++ b/components/signin/public/base/test_signin_client.cc
+@@ -206,3 +206,7 @@ bool TestSigninClient::IsAccountSignedInOnOtherProfile(
+     const GaiaId& gaia_id) const {
+   return accounts_signed_in_on_other_profiles_.contains(gaia_id);
+ }
++
++bool TestSigninClient::AreAccountsGoogleAccounts() const {
++  return are_accounts_google_accounts_;
++}
+diff --git a/components/signin/public/base/test_signin_client.h b/components/signin/public/base/test_signin_client.h
+index 5c7c135b69..e39c0768de 100644
+--- a/components/signin/public/base/test_signin_client.h
++++ b/components/signin/public/base/test_signin_client.h
+@@ -123,6 +123,10 @@ class TestSigninClient : public SigninClient {
+     accounts_signed_in_on_other_profiles_ = std::move(gaia_ids);
+   }
+ 
++  void set_are_accounts_google_accounts(bool value) {
++    are_accounts_google_accounts_ = value;
++  }
++
+   // When |value| is true, network calls posted through DelayNetworkCall() are
+   // delayed indefinitely.
+   // When |value| is false, all pending calls are unblocked, and new calls are
+@@ -147,6 +151,7 @@ class TestSigninClient : public SigninClient {
+   signin::OAuthConsumer GetOAuthConsumerFromId(
+       signin::OAuthConsumerId oauth_consumer_id) const override;
+   bool IsAccountSignedInOnOtherProfile(const GaiaId& gaia_id) const override;
++  bool AreAccountsGoogleAccounts() const override;
+ 
+  private:
+   std::unique_ptr<TestWaitForNetworkCallbackHelper>
+@@ -164,6 +169,7 @@ class TestSigninClient : public SigninClient {
+       bound_session_oauth_multilogin_delegate_factory_;
+   bool are_signin_cookies_allowed_;
+   bool are_signin_cookies_deleted_on_exit_ = false;
++  bool are_accounts_google_accounts_ = true;
+   base::flat_set<GaiaId> accounts_signed_in_on_other_profiles_;
+ 
+   std::unique_ptr<signin::OAuthConsumerRegistry> oauth_consumer_registry_;
+diff --git a/components/signin/public/identity_manager/account_managed_status_finder.cc b/components/signin/public/identity_manager/account_managed_status_finder.cc
+index 25dc3d7d44..fbf4ce0f21 100644
+--- a/components/signin/public/identity_manager/account_managed_status_finder.cc
++++ b/components/signin/public/identity_manager/account_managed_status_finder.cc
+@@ -505,7 +505,9 @@ AccountManagedStatusFinder::AccountManagedStatusFinder(
+     const CoreAccountInfo& account,
+     base::OnceClosure async_callback,
+     base::TimeDelta timeout)
+-    : identity_manager_(identity_manager), account_(account) {
++    : identity_manager_(identity_manager),
++      account_(account),
++      timeout_(timeout) {
+   // If a timeout is provided - treat persistent auth errors as timeouts.
+   // The assumption being that time-sensitive code paths (which are mostly in
+   // the UI) shouldn't wait for user to resolve the persistent auth error.
+@@ -525,10 +527,7 @@ AccountManagedStatusFinder::AccountManagedStatusFinder(
+     // Wait until the account information becomes available.
+     identity_manager_observation_.Observe(identity_manager_.get());
+     callback_ = std::move(async_callback);
+-    if (!timeout.is_max()) {
+-      timeout_timer_.Start(FROM_HERE, timeout, this,
+-                           &AccountManagedStatusFinder::OnTimeoutReached);
+-    }
++    StartTimeoutTimer();
+   }
+ 
+   // Result is known synchronously, ignore `async_callback`.
+@@ -609,7 +608,9 @@ void AccountManagedStatusFinder::OnRefreshTokensLoaded() {
+   Outcome outcome = DetermineOutcome();
+   if (outcome == Outcome::kPending) {
+     // There is still not enough information to determine the account managed
+-    // status. Keep waiting for notifications from IdentityManager.
++    // status. Keep waiting for notifications from IdentityManager, but not
++    // longer than if the tokens had been loaded already.
++    StartTimeoutTimer();
+     return;
+   }
+ 
+@@ -623,6 +624,13 @@ void AccountManagedStatusFinder::OnIdentityManagerShutdown(
+   OutcomeDeterminedAsync(Outcome::kError);
+ }
+ 
++void AccountManagedStatusFinder::StartTimeoutTimer() {
++  if (!timeout_.is_max()) {
++    timeout_timer_.Start(FROM_HERE, timeout_, this,
++                         &AccountManagedStatusFinder::OnTimeoutReached);
++  }
++}
++
+ void AccountManagedStatusFinder::OnTimeoutReached() {
+   DCHECK_EQ(outcome_, Outcome::kPending);
+ 
+diff --git a/components/signin/public/identity_manager/account_managed_status_finder.h b/components/signin/public/identity_manager/account_managed_status_finder.h
+index c9c439dabe..8fe8665009 100644
+--- a/components/signin/public/identity_manager/account_managed_status_finder.h
++++ b/components/signin/public/identity_manager/account_managed_status_finder.h
+@@ -79,12 +79,16 @@ class AccountManagedStatusFinder : public signin::IdentityManager::Observer {
+  private:
+   void OnTimeoutReached();
+ 
++  // Starts waiting for the account info, for at most `timeout_`.
++  void StartTimeoutTimer();
++
+   Outcome DetermineOutcome() const;
+ 
+   void OutcomeDeterminedAsync(Outcome type);
+ 
+   raw_ptr<signin::IdentityManager> identity_manager_;
+   const CoreAccountInfo account_;
++  const base::TimeDelta timeout_;
+   bool ignore_persistent_auth_errors_ = true;
+ 
+   base::ScopedObservation<signin::IdentityManager,
+diff --git a/components/signin/public/identity_manager/account_managed_status_finder_unittest.cc b/components/signin/public/identity_manager/account_managed_status_finder_unittest.cc
+index 1c83b4ca01..dce8ced758 100644
+--- a/components/signin/public/identity_manager/account_managed_status_finder_unittest.cc
++++ b/components/signin/public/identity_manager/account_managed_status_finder_unittest.cc
+@@ -491,6 +491,31 @@ TEST_F(AccountManagedStatusFinderTest, TimeoutTriggered) {
+   EXPECT_EQ(finder.GetOutcome(), AccountManagedStatusFinder::Outcome::kTimeout);
+ }
+ 
++TEST_F(AccountManagedStatusFinderTest,
++       TimeoutTriggeredAfterRefreshTokensAreLoaded) {
++  AccountInfo account =
++      identity_env_.MakeAccountAvailable("account@enterprise.com");
++  // Simulate refresh tokens not being loaded state.
++  identity_env_.ResetToAccountsNotYetLoadedFromDiskState();
++
++  base::MockCallback<base::OnceClosure> outcome_determined;
++  base::TimeDelta timeout(base::Seconds(30));
++  AccountManagedStatusFinder finder(identity_env_.identity_manager(),
++                                    account.GetCoreAccountInfo(),
++                                    outcome_determined.Get(), timeout);
++  EXPECT_EQ(finder.GetOutcome(), AccountManagedStatusFinder::Outcome::kPending);
++
++  // Loading the refresh tokens doesn't determine the outcome, since the
++  // extended account info is not available yet.
++  identity_env_.ReloadAccountsFromDisk();
++  EXPECT_EQ(finder.GetOutcome(), AccountManagedStatusFinder::Outcome::kPending);
++
++  // The account info never arrives, so the timeout determines the outcome.
++  EXPECT_CALL(outcome_determined, Run);
++  task_env_.FastForwardBy(timeout);
++  EXPECT_EQ(finder.GetOutcome(), AccountManagedStatusFinder::Outcome::kTimeout);
++}
++
+ TEST_F(AccountManagedStatusFinderTest,
+        TimeoutNotTriggeredIfAvailabeImmediately) {
+   AccountInfo account = identity_env_.MakeAccountAvailable("account@gmail.com");
+diff --git a/components/sync/service/sync_auth_manager.cc b/components/sync/service/sync_auth_manager.cc
+index 931356eac5..90f61ca4a4 100644
+--- a/components/sync/service/sync_auth_manager.cc
++++ b/components/sync/service/sync_auth_manager.cc
+@@ -140,9 +140,11 @@ void SyncAuthManager::ActiveAccount::AccountTypeDeterminedAsynchronously() {
+ SyncAuthManager::SyncAuthManager(
+     signin::IdentityManager* identity_manager,
+     Delegate* delegate,
+-    base::TimeDelta account_managed_status_finder_timeout)
++    base::TimeDelta account_managed_status_finder_timeout,
++    signin::OAuthConsumerId oauth_consumer_id)
+     : identity_manager_(identity_manager),
+       delegate_(delegate),
++      oauth_consumer_id_(oauth_consumer_id),
+       sync_account_(
+           identity_manager,
+           account_managed_status_finder_timeout,
+@@ -257,6 +259,14 @@ void SyncAuthManager::FetchAccessToken(
+ 
+   access_token_callbacks_.push_back(std::move(callback));
+ 
++  // After an error, the retry timer fetches a new token once the backoff delay
++  // has passed and runs the callbacks. Requesting a token now would bypass the
++  // backoff, and if the server keeps rejecting the token, the engine would
++  // retry in a tight loop.
++  if (request_access_token_retry_timer_.IsRunning()) {
++    return;
++  }
++
+   // Verifies an ongoing access token fetch internally.
+   RequestAccessToken();
+ }
+@@ -348,8 +358,8 @@ void SyncAuthManager::InvalidateAccessToken() {
+   }
+ 
+   identity_manager_->RemoveAccessTokenFromCache(
+-      sync_account_.Get().account_info.account_id,
+-      signin::OAuthConsumerId::kSync, access_token_info_.token);
++      sync_account_.Get().account_info.account_id, oauth_consumer_id_,
++      access_token_info_.token);
+ 
+   access_token_info_ = signin::AccessTokenInfo();
+   delegate_->SyncAuthCredentialsChanged();
+@@ -577,8 +587,7 @@ void SyncAuthManager::RequestAccessToken() {
+   partial_token_status_.token_response_time = base::Time();
+   ongoing_access_token_fetch_ =
+       identity_manager_->CreateAccessTokenFetcherForAccount(
+-          sync_account_.Get().account_info.account_id,
+-          signin::OAuthConsumerId::kSync,
++          sync_account_.Get().account_info.account_id, oauth_consumer_id_,
+           base::BindOnce(&SyncAuthManager::AccessTokenFetched,
+                          base::Unretained(this)),
+           signin::AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable);
+diff --git a/components/sync/service/sync_auth_manager.h b/components/sync/service/sync_auth_manager.h
+index 7233e047cf..8f4e99b82b 100644
+--- a/components/sync/service/sync_auth_manager.h
++++ b/components/sync/service/sync_auth_manager.h
+@@ -15,6 +15,7 @@
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "components/signin/public/base/oauth_consumer_id.h"
+ #include "components/signin/public/identity_manager/access_token_info.h"
+ #include "components/signin/public/identity_manager/account_info.h"
+ #include "components/signin/public/identity_manager/account_managed_status_finder_outcome.h"
+@@ -66,10 +67,12 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
+ 
+   // `identity_manager` may be null (this is the case if local Sync is enabled),
+   // but if non-null, must outlive this object. `delegate` must not be null and
+-  // must outlive this object.
++  // must outlive this object. Access tokens are requested for
++  // `oauth_consumer_id`.
+   SyncAuthManager(signin::IdentityManager* identity_manager,
+                   Delegate* delegate,
+-                  base::TimeDelta account_managed_status_finder_timeout);
++                  base::TimeDelta account_managed_status_finder_timeout,
++                  signin::OAuthConsumerId oauth_consumer_id);
+ 
+   SyncAuthManager(const SyncAuthManager&) = delete;
+   SyncAuthManager& operator=(const SyncAuthManager&) = delete;
+@@ -228,6 +231,7 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
+                           signin::IdentityManager::Observer>
+       identity_manager_observation_{this};
+   const raw_ptr<Delegate> delegate_;
++  const signin::OAuthConsumerId oauth_consumer_id_;
+ 
+   bool registered_for_auth_notifications_ = false;
+ 
+diff --git a/components/sync/service/sync_auth_manager_unittest.cc b/components/sync/service/sync_auth_manager_unittest.cc
+index a63b3de92c..b79d3d305b 100644
+--- a/components/sync/service/sync_auth_manager_unittest.cc
++++ b/components/sync/service/sync_auth_manager_unittest.cc
+@@ -11,6 +11,7 @@
+ #include "base/test/task_environment.h"
+ #include "build/build_config.h"
+ #include "components/signin/public/base/consent_level.h"
++#include "components/signin/public/base/oauth_consumer_id.h"
+ #include "components/signin/public/identity_manager/account_managed_status_finder_outcome.h"
+ #include "components/signin/public/identity_manager/identity_test_environment.h"
+ #include "components/signin/public/identity_manager/primary_account_mutator.h"
+@@ -49,12 +50,14 @@ class SyncAuthManagerTest
+   std::unique_ptr<SyncAuthManager> CreateAuthManager(
+       base::TimeDelta timeout = base::Seconds(5)) {
+     return std::make_unique<SyncAuthManager>(identity_env_.identity_manager(),
+-                                             &delegate_, timeout);
++                                             &delegate_, timeout,
++                                             signin::OAuthConsumerId::kSync);
+   }
+ 
+   std::unique_ptr<SyncAuthManager> CreateAuthManagerForLocalSync(
+       base::TimeDelta timeout = base::Seconds(5)) {
+-    return std::make_unique<SyncAuthManager>(nullptr, &delegate_, timeout);
++    return std::make_unique<SyncAuthManager>(nullptr, &delegate_, timeout,
++                                             signin::OAuthConsumerId::kSync);
+   }
+ 
+   signin::IdentityTestEnvironment* identity_env() { return &identity_env_; }
+@@ -1187,6 +1190,39 @@ TEST_P(SyncAuthManagerTest, FetchAccessTokenWhileFetchOngoing) {
+       "access_token", base::Time::Now() + base::Hours(1));
+ }
+ 
++TEST_P(SyncAuthManagerTest, FetchAccessTokenRespectsBackoffAfterServerError) {
++  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
++
++  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
++  auth_manager->RegisterForAuthNotifications();
++
++  identity_env()->MakePrimaryAccountAvailable("test@email.com",
++                                              /*consent_level=*/GetParam());
++
++  auth_manager->ConnectionOpened();
++  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
++      "access_token", base::Time::Now() + base::Hours(1));
++
++  // The server rejects the token, so a new one is fetched with backoff.
++  auth_manager->ConnectionStatusChanged(syncer::CONNECTION_AUTH_ERROR);
++  ASSERT_TRUE(auth_manager->IsRetryingAccessTokenFetchForTest());
++
++  // The engine asks for a token for its next sync cycle. It must wait for the
++  // retry instead of starting a fetch right away.
++  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
++      callback;
++  EXPECT_CALL(callback, Run).Times(0);
++  auth_manager->FetchAccessToken(callback.Get());
++  EXPECT_TRUE(auth_manager->IsRetryingAccessTokenFetchForTest());
++  Mock::VerifyAndClearExpectations(&callback);
++
++  // The retry fetches the new token and hands it to the engine.
++  EXPECT_CALL(callback,
++              Run(Field(&signin::AccessTokenInfo::token, "new_access_token")));
++  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
++      "new_access_token", base::Time::Now() + base::Hours(1));
++}
++
+ TEST_P(SyncAuthManagerTest, FetchAccessTokenReturnsEmptyTokenWhenPaused) {
+   base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+ 
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index 3f4d67c65a..3a3568abea 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -28,6 +28,7 @@
+ #include "components/os_crypt/async/browser/os_crypt_async.h"
+ #include "components/os_crypt/async/common/encryptor.h"
+ #include "components/signin/public/base/gaia_id_hash.h"
++#include "components/signin/public/base/oauth_consumer_id.h"
+ #include "components/signin/public/base/signin_metrics.h"
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/signin/public/identity_manager/account_info.h"
+@@ -211,6 +212,14 @@ void MaybeClearAccountKeyedPreferences(
+ #endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+ }
+ 
++// Returns whether the sync service uses `embedder_sync_service_url`
++// (InitParams::sync_service_url) instead of the default server or the one set
++// by the --sync-url switch.
++bool UsesEmbedderSyncServiceURL(const GURL& embedder_sync_service_url) {
++  return embedder_sync_service_url.is_valid() &&
++         !base::CommandLine::ForCurrentProcess()->HasSwitch(kSyncServiceURL);
++}
++
+ }  // namespace
+ 
+ SyncServiceImpl::InitParams::InitParams() = default;
+@@ -229,11 +238,17 @@ SyncServiceImpl::SyncServiceImpl(InitParams init_params)
+       auth_manager_(std::make_unique<SyncAuthManager>(
+           identity_manager_,
+           /*delegate=*/this,
+-          init_params.account_managed_status_finder_timeout)),
++          init_params.account_managed_status_finder_timeout,
++          UsesEmbedderSyncServiceURL(init_params.sync_service_url)
++              ? signin::OAuthConsumerId::kSyncCustomServer
++              : signin::OAuthConsumerId::kSync)),
+       channel_(init_params.channel),
+       debug_identifier_(std::move(init_params.debug_identifier)),
+       sync_service_url_(
+-          GetSyncServiceURL(*base::CommandLine::ForCurrentProcess(), channel_)),
++          UsesEmbedderSyncServiceURL(init_params.sync_service_url)
++              ? init_params.sync_service_url
++              : GetSyncServiceURL(*base::CommandLine::ForCurrentProcess(),
++                                  channel_)),
+       crypto_(this, sync_client_->GetTrustedVaultClient()),
+       url_loader_factory_(std::move(init_params.url_loader_factory)),
+       network_connection_tracker_(
+diff --git a/components/sync/service/sync_service_impl.h b/components/sync/service/sync_service_impl.h
+index 42ea6e381e..4d8f1039ff 100644
+--- a/components/sync/service/sync_service_impl.h
++++ b/components/sync/service/sync_service_impl.h
+@@ -104,6 +104,12 @@ class SyncServiceImpl : public SyncService,
+     std::string debug_identifier;
+     raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_async = nullptr;
+     base::TimeDelta account_managed_status_finder_timeout = base::Seconds(5);
++    // The sync server to use instead of the default one. Ignored if empty or
++    // if the --sync-url command-line switch is set. Its access tokens are
++    // requested for signin::OAuthConsumerId::kSyncCustomServer rather than
++    // kSync: the server is not Google's, so the account's token source must
++    // not hand them to the other consumers of the Chrome Sync scope.
++    GURL sync_service_url;
+   };
+ 
+   explicit SyncServiceImpl(InitParams init_params);
+diff --git a/tools/metrics/histograms/metadata/signin/enums.xml b/tools/metrics/histograms/metadata/signin/enums.xml
+index c93a25f65c..bec623f17c 100644
+--- a/tools/metrics/histograms/metadata/signin/enums.xml
++++ b/tools/metrics/histograms/metadata/signin/enums.xml
+@@ -1061,6 +1061,7 @@ chromium-metrics-reviews@google.com.
+   <int value="108" label="Site Token Provider"/>
+   <int value="109" label="Device Authorization Request"/>
+   <int value="110" label="CMTG Device Key Provider"/>
++  <int value="111" label="Sync Custom Server"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//components/signin/public/base/oauth_consumer_id.h:OAuthConsumerId) -->

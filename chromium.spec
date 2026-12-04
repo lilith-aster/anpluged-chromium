@@ -60,6 +60,11 @@
 # S3-compatible bucket
 %global s3_sync 1
 
+# enable|disable syncing with a self-hosted Chrome Sync server, signing in
+# through its OpenID Connect provider (chrome://settings/selfHostedSync).
+# Its settings page patch applies on top of the s3_sync patches.
+%global self_hosted_sync 1
+
 # enable|disable system esbuild
 %global system_esbuild 1
 
@@ -287,7 +292,7 @@
 # corresponding Fedora chromium package.
 Name:	anpluged-chromium
 Version: 158.0.8127.107
-Release: 2%{?dist}
+Release: 3%{?dist}
 Summary: A WebKit (Blink) powered web browser that Google doesn't want you to use
 Url: http://www.chromium.org/Home
 License: BSD-3-Clause AND LGPL-2.1-or-later AND Apache-2.0 AND IJG AND MIT AND GPL-2.0-or-later AND ISC AND OpenSSL AND (MPL-1.1 OR GPL-2.0-only OR LGPL-2.0-only)
@@ -514,6 +519,11 @@ Patch521: disable-ai.patch
 Patch600: chromium-158-s3-sync-transport.patch
 Patch601: chromium-158-s3-sync-extension-settings.patch
 Patch602: chromium-158-s3-sync-settings-page.patch
+
+# Sync with a self-hosted Chrome Sync server and an OpenID Connect provider,
+# configured in chrome://settings/selfHostedSync
+Patch610: chromium-158-self-hosted-sync-core.patch
+Patch611: chromium-158-self-hosted-sync-desktop.patch
 
 # Upstream patches
 
@@ -1235,6 +1245,11 @@ Qt6 UI for chromium.
 %patch -P600 -p1 -b .s3-sync-transport
 %patch -P601 -p1 -b .s3-sync-extension-settings
 %patch -P602 -p1 -b .s3-sync-settings-page
+%endif
+
+%if %{self_hosted_sync}
+%patch -P610 -p1 -b .self-hosted-sync-core
+%patch -P611 -p1 -b .self-hosted-sync-desktop
 %endif
 
 # Upstream patches
@@ -2120,6 +2135,10 @@ fi
 %endif
 
 %changelog
+* Fri Dec 04 2026 Lilith Aster <lilith@lilith-aster.me> - 158.0.8127.107-3
+- Add self-hosted Chrome Sync with OpenID Connect sign-in
+  (chrome://settings/selfHostedSync), toggled with %%global self_hosted_sync
+
 * Thu Dec 03 2026 Jan Grulich <jgrulich@redhat.com> - 158.0.8127.107-2
 - Rebuild (CUPS 2.4.20)
 
