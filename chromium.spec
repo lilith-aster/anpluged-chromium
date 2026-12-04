@@ -292,7 +292,7 @@
 # corresponding Fedora chromium package.
 Name:	anpluged-chromium
 Version: 158.0.8127.107
-Release: 3%{?dist}
+Release: 4%{?dist}
 Summary: A WebKit (Blink) powered web browser that Google doesn't want you to use
 Url: http://www.chromium.org/Home
 License: BSD-3-Clause AND LGPL-2.1-or-later AND Apache-2.0 AND IJG AND MIT AND GPL-2.0-or-later AND ISC AND OpenSSL AND (MPL-1.1 OR GPL-2.0-only OR LGPL-2.0-only)
@@ -2135,6 +2135,9 @@ fi
 %endif
 
 %changelog
+* Fri Dec 04 2026 Lilith Aster <lilith@lilith-aster.me> - 158.0.8127.107-4
+- Fix GRIT resource generation after applying the desktop self-hosted sync patch
+
 * Fri Dec 04 2026 Lilith Aster <lilith@lilith-aster.me> - 158.0.8127.107-3
 - Add self-hosted Chrome Sync with OpenID Connect sign-in
   (chrome://settings/selfHostedSync), toggled with %%global self_hosted_sync

@@ -269,13 +269,13 @@ index b1ac77135c..4d834d0b23 100644
  <translation id="9018677074423884999">默认搜索引擎 (DSE)</translation>
  <translation id="9019062154811256702">读取和更改自动填充设置</translation>
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index a035763740..9558070354 100644
+index a035763740..3426636c69 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -3674,6 +3674,123 @@
-     </message>
-     <message name="IDS_SETTINGS_S3_SYNC_VALUE_NOT_SET" desc="Placeholder of the secret access key field when no key is stored.">
+@@ -3676,6 +3676,125 @@
        Not set
+     </message>
+ 
 +    <!-- Self-hosted sync page -->
 +    <message name="IDS_SETTINGS_SELF_HOSTED_SYNC_PAGE_TITLE" desc="Name of the settings subpage for syncing with a self-hosted Chrome Sync server.">
 +      Self-hosted sync
@@ -393,9 +393,11 @@ index a035763740..9558070354 100644
 +    </message>
 +    <message name="IDS_SETTINGS_SELF_HOSTED_SYNC_CONFIGURATION_LOCKED_HINT" desc="Hint shown on the self-hosted sync page while the server and identity provider fields are disabled because the user is signed in.">
 +      Sign out to change the server or identity provider.
-     </message>
- 
++    </message>
++
      <message name="IDS_SETTINGS_SYNC_DISCONNECT_EXPLANATION" desc="The text to display in the Sign out of Chrome dialog to stop syncing for non-managed profiles.">
+       Changes to your bookmarks, history, passwords, and other settings will no longer be synced to your Google Account. However, your existing data will remain stored in your Google Account and can be managed on <ph name="BEGIN_LINK">&lt;a href="$1" target=&quot;_blank&quot;&gt;<ex>&lt;a href="$1" target=&quot;_blank&quot;&gt;</ex></ph>Google Dashboard<ph name="END_LINK">&lt;/a&gt;<ex>&lt;/a&gt;</ex></ph>.
+     </message>
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 index 1dc3fdf54f..679cf266ea 100644
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
